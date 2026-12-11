@@ -1,0 +1,15 @@
+#!/usr/bin/env bash
+# Power mode (power-profiles-daemon).  power cycle | saver | balanced | performance | status
+command -v powerprofilesctl >/dev/null || { notify-send -a power "Missing: power-profiles-daemon" "sudo pacman -S power-profiles-daemon && sudo systemctl enable --now power-profiles-daemon"; exit 1; }
+now=$(powerprofilesctl get)
+case "${1:-status}" in
+    cycle)       case "$now" in power-saver) next=balanced ;; balanced) next=performance ;; *) next=power-saver ;; esac ;;
+    saver)       next=power-saver ;;
+    balanced)    next=balanced ;;
+    performance) next=performance ;;
+    status)      echo "$now"; exit 0 ;;
+    *)           echo "usage: power cycle|saver|balanced|performance|status" >&2; exit 2 ;;
+esac
+# performance is not offered on every machine; fall back to balanced
+powerprofilesctl set "$next" 2>/dev/null || { next=balanced; powerprofilesctl set "$next"; }
+[ "${2:-}" = quiet ] || notify-send -a power -t 1500 -h string:x-canonical-private-synchronous:power "Power mode: $next"

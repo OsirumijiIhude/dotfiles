@@ -1,0 +1,39 @@
+#!/usr/bin/env bash
+# Bar module: a stopwatch and countdown timer beside the clock, so something can be timed without opening an app.
+#   click         start / pause
+#   right click   reset (back to the small icon)
+#   scroll        while stopped: set a countdown, one minute a notch; click starts it; at zero it notifies and chimes
+# State in $XDG_RUNTIME_DIR/waybar-stopwatch: running start_ms accumulated_ms countdown_ms fired
+S="${XDG_RUNTIME_DIR:-/tmp}/waybar-stopwatch"; now=$(date +%s%3N)
+run=0; start=0; acc=0; target=0; fired=0
+[ -r "$S" ] && read -r run start acc target fired < "$S"
+save() { echo "$run $start $acc $target $fired" > "$S"; }
+elapsed() { if [ "$run" = 1 ]; then echo $(( acc + now - start )); else echo "$acc"; fi; }
+case "${1:-}" in
+    toggle) if [ "$run" = 1 ]; then acc=$(elapsed); run=0; else [ "$fired" = 1 ] && { acc=0; target=0; fired=0; }; start=$now; run=1; fi; save ;;
+    reset)  run=0; start=0; acc=0; target=0; fired=0; save ;;
+    up)     [ "$run" = 0 ] && { target=$(( target + 60000 )); acc=0; fired=0; save; } ;;
+    down)   [ "$run" = 0 ] && { target=$(( target > 60000 ? target - 60000 : 0 )); acc=0; fired=0; save; } ;;
+esac
+[ -n "${1:-}" ] && { pkill -RTMIN+15 -x waybar; exit 0; }
+e=$(elapsed)
+if [ "$target" -gt 0 ]; then
+    t=$(( target - e )); icon="󰔟"; kind=countdown
+    if [ "$t" -le 0 ]; then
+        t=0
+        if [ "$fired" = 0 ]; then
+            fired=1; run=0; acc=$target; save
+            notify-send -u critical -a Timer "Timer finished" "$(( target / 60000 )) min" 2>/dev/null
+            (canberra-gtk-play -i complete >/dev/null 2>&1 || paplay /usr/share/sounds/freedesktop/stereo/complete.oga >/dev/null 2>&1) &
+        fi
+    fi
+else t=$e; icon="󱎫"; kind=stopwatch; fi
+s=$(( t / 1000 )); h=$(( s / 3600 )); m=$(( s % 3600 / 60 )); sec=$(( s % 60 ))
+if [ "$h" -gt 0 ]; then txt=$(printf '%d:%02d:%02d' "$h" "$m" "$sec"); else txt=$(printf '%02d:%02d' "$m" "$sec"); fi
+state=idle
+[ "$run" = 1 ] && state=running
+[ "$run" = 0 ] && [ "$e" -gt 0 ] && state=paused
+[ "$run" = 0 ] && [ "$e" = 0 ] && [ "$target" -gt 0 ] && state=set
+[ "$fired" = 1 ] && state=done
+if [ "$state" = idle ]; then text="$icon"; else text="$icon $txt"; fi
+printf '{"text": "%s", "tooltip": "Stopwatch and timer\\nClick: start or pause\\nRight click: reset\\nScroll: set a countdown (one minute a notch), then click", "class": ["%s", "%s"]}\n' "$text" "$kind" "$state"

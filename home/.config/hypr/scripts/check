@@ -1,0 +1,38 @@
+#!/usr/bin/env bash
+# Checks the Hyprland config WITHOUT touching the running session:
+#   1. Hyprland's own parser (unknown options, rule fields, Lua errors)
+#   2. parts that failed to load
+#   3. keys bound more than once
+# Exit status 0 means it is safe to reload.
+conf="${1:-$HOME/.config/hypr/hyprland.lua}"
+tmp=$(mktemp --suffix=.lua)
+trap 'rm -f "$tmp"' EXIT
+cat > "$tmp" <<LUA
+local seen, real_bind = {}, hl.bind
+hl.bind = function(keys, action, opts)
+    local parts = {}
+    for p in tostring(keys):gmatch("[^+]+") do parts[#parts + 1] = p:gsub("^%s+", ""):gsub("%s+$", ""):upper() end
+    local key = table.remove(parts); table.sort(parts); parts[#parts + 1] = key
+    local id = table.concat(parts, " + ")
+    if type(opts) == "table" and opts.long_press then id = id .. " [hold]" elseif type(opts) == "table" and opts.release then id = id .. " [release]" end   -- a tap and a hold on one key are two bindings
+    seen[id] = (seen[id] or 0) + 1
+    return real_bind(keys, action, opts)
+end
+dofile("$conf")
+local n = 0
+for id, count in pairs(seen) do
+    n = n + 1
+    if count > 1 then print("CHECK duplicate key: " .. id .. " (bound " .. count .. " times)") end
+end
+print("CHECK binds: " .. n)
+LUA
+out=$(Hyprland --verify-config -c "$tmp" 2>&1 | sed 's/\x1b\[[0-9;]*m//g')
+bad=0
+result=$(sed -n '/Config parsing result/,$p' <<< "$out" | grep -v '^$' | tail -n +2)
+[ "$result" = "config ok" ] || { echo "Parser:"; echo "$result" | sed "s#$tmp#(check)#"; bad=1; }
+if grep -q "Lua error" <<< "$out"; then echo "Lua errors:"; grep "Lua error" <<< "$out" | sed 's/^.*Lua error/  Lua error/'; bad=1; fi
+if grep -q "config problem" <<< "$out"; then grep -o "Hyprland config problem.*" <<< "$out"; bad=1; fi
+if grep -q "CHECK duplicate" <<< "$out"; then grep -o "CHECK duplicate.*" <<< "$out" | sed 's/^CHECK /  /'; bad=1; fi
+grep -o "CHECK binds: [0-9]*" <<< "$out" | sed 's/^CHECK /  /'
+[ $bad -eq 0 ] && echo "OK: config is clean, no key is bound twice." || echo "PROBLEMS found: do not reload until fixed."
+exit $bad

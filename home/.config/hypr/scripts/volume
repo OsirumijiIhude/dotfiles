@@ -1,0 +1,17 @@
+#!/usr/bin/env bash
+# Volume keys.  volume up | down | mute | mic-mute
+step=5
+sink=@DEFAULT_AUDIO_SINK@ ; mic=@DEFAULT_AUDIO_SOURCE@
+case "${1:-}" in
+    up)       wpctl set-mute "$sink" 0; wpctl set-volume -l 1.0 "$sink" "${step}%+" ;;
+    down)     wpctl set-volume "$sink" "${step}%-" ;;
+    mute)     wpctl set-mute "$sink" toggle ;;
+    mic-mute) wpctl set-mute "$mic" toggle
+              if wpctl get-volume "$mic" | grep -q MUTED; then text="Microphone muted"; else text="Microphone on"; fi
+              notify-send -a volume -t 1500 -h string:x-canonical-private-synchronous:volume "$text"; exit 0 ;;
+    *)        echo "usage: volume up|down|mute|mic-mute" >&2; exit 2 ;;
+esac
+state=$(wpctl get-volume "$sink")                        # "Volume: 0.45" or "Volume: 0.45 [MUTED]"
+pct=$(awk '{printf "%d", $2 * 100 + 0.5}' <<< "$state")
+if grep -q MUTED <<< "$state"; then text="Muted"; else text="Volume ${pct} %"; fi
+notify-send -a volume -t 1500 -h string:x-canonical-private-synchronous:volume -h "int:value:${pct}" "$text"

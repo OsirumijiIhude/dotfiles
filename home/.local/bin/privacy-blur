@@ -1,0 +1,152 @@
+#!/usr/bin/env bash
+# Privacy blur for Hyprland.
+#   privacy-blur all       Super+S: blur every screen and raise the "firewall";
+#                          if anything is blurred, a fingerprint unblurs everything
+#   privacy-blur focused   Super+Shift+S: blur the focused screen; if it is blurred,
+#                          a fingerprint unblurs it
+#   privacy-blur off       unblur everything without auth (scripts/recovery only, no key)
+#
+# Firewall (all-screens blur only) — nothing in, nothing out:
+#   * every speaker/headphone output muted, every microphone muted
+#   * playing media paused (and resumed afterwards)
+#   * webcams detached from their driver via /usr/local/bin/camera-block
+# Everything is restored exactly as it was on unblur.
+
+dir="${XDG_RUNTIME_DIR:-/run/user/$UID}/privacy-blur"
+mkdir -p "$dir"
+BLUR_SIZE=7      # scratchpad/normal blur is 6x3; this is a little stronger
+BLUR_PASSES=3
+FADE_SPEED=5     # layer fade speed while blurring (normal fade is 10 = 1 s)
+
+monitors() { hyprctl monitors -j | jq -r '.[] | "\(.name) \(.x) \(.y)"'; }
+focused() { hyprctl monitors -j | jq -r '.[] | select(.focused) | "\(.name) \(.x) \(.y)"'; }
+is_on() { [ -f "$dir/$1.pid" ] && kill -0 "$(cat "$dir/$1.pid")" 2>/dev/null; }
+any_on() { for f in "$dir"/*.pid; do [ -e "$f" ] && is_on "$(basename "$f" .pid)" && return 0; done; return 1; }
+
+# ---------- blur strength ----------
+strong_blur() {
+    [ -f "$dir/saved-blur" ] ||
+        printf '%s %s\n' "$(hyprctl getoption decoration:blur:size -j | jq .int)" \
+            "$(hyprctl getoption decoration:blur:passes -j | jq .int)" >"$dir/saved-blur"
+    hyprctl eval "hl.config({ decoration = { blur = { size = $BLUR_SIZE, passes = $BLUR_PASSES } } })" >/dev/null
+}
+restore_blur() {
+    [ -f "$dir/saved-blur" ] || return
+    read -r size passes <"$dir/saved-blur"
+    hyprctl eval "hl.config({ decoration = { blur = { size = $size, passes = $passes } } })" >/dev/null
+    rm -f "$dir/saved-blur"
+}
+
+# ---------- 2x faster fade, only for the blur's own transition ----------
+# Hyprland has no per-layer speed, so layer fades are sped up briefly and the
+# previous effective values (resolved through the animation tree) put back.
+effective_anim() { # name -> "speed bezier"
+    hyprctl animations -j | jq -r --arg n "$1" '
+        (.[0] | map({(.name): .}) | add) as $a
+        | {fadeLayersIn: ["fadeLayersIn","fadeLayers","fade","global"],
+           fadeLayersOut: ["fadeLayersOut","fadeLayers","fade","global"]}[$n]
+        | map($a[.] | select(.speed > 0)) | first | "\(.speed) \(.bezier)"'
+}
+fast_fade() {
+    local name=$1 speed bezier
+    read -r speed bezier < <(effective_anim "$name")
+    hyprctl eval "hl.animation({ leaf = \"$name\", enabled = true, speed = $FADE_SPEED, bezier = \"${bezier:-default}\" })" >/dev/null
+    # restore after this transition has finished
+    (sleep 1.2; hyprctl eval "hl.animation({ leaf = \"$name\", enabled = true, speed = $speed, bezier = \"${bezier:-default}\" })" >/dev/null) &
+}
+
+# ---------- overlays ----------
+blur_on() { # name x y
+    is_on "$1" && return
+    strong_blur
+    setsid -f privacy-blur-layer "$2" "$3" >/dev/null 2>&1
+    sleep 0.3
+    pgrep -nf "privacy-blur-layer $2 $3\$" >"$dir/$1.pid"
+}
+blur_off() { # name
+    is_on "$1" && kill "$(cat "$dir/$1.pid")" 2>/dev/null
+    rm -f "$dir/$1.pid"
+    if ! any_on; then
+        sleep 0.6 # let the fade-out finish before the blur strength drops back
+        restore_blur
+        firewall_down
+    fi
+}
+all_off() {
+    for f in "$dir"/*.pid; do [ -e "$f" ] && { kill "$(cat "$f")" 2>/dev/null; rm -f "$f"; }; done
+    sleep 0.6
+    restore_blur
+    firewall_down
+}
+
+# ---------- firewall ----------
+firewall_up() {
+    [ -f "$dir/firewall.json" ] && return
+    {
+        echo "{"
+        echo "\"sinks\": $(pactl -f json list sinks | jq -c 'map({name, mute})'),"
+        echo "\"sources\": $(pactl -f json list sources | jq -c 'map(select(.name | endswith(".monitor") | not) | {name, mute})'),"
+        echo "\"players\": $(playerctl -a -f '{{playerName}}.{{status}}' status 2>/dev/null |
+            grep -i '\.playing$' | sed 's/\.[Pp]laying$//' | jq -R . | jq -sc .)"
+        echo "}"
+    } >"$dir/firewall.json"
+    pactl -f json list sinks | jq -r '.[].name' | while read -r s; do pactl set-sink-mute "$s" 1; done
+    jq -r '.sources[].name' "$dir/firewall.json" | while read -r s; do pactl set-source-mute "$s" 1; done
+    playerctl -a pause 2>/dev/null
+    if [ -x /usr/local/bin/camera-block ]; then
+        sudo -n /usr/local/bin/camera-block on 2>/dev/null && touch "$dir/camera-blocked"
+    fi
+}
+firewall_down() {
+    [ -f "$dir/firewall.json" ] || return
+    jq -r '.sinks[] | "\(.name) \(if .mute then 1 else 0 end)"' "$dir/firewall.json" |
+        while read -r s m; do pactl set-sink-mute "$s" "$m" 2>/dev/null; done
+    jq -r '.sources[] | "\(.name) \(if .mute then 1 else 0 end)"' "$dir/firewall.json" |
+        while read -r s m; do pactl set-source-mute "$s" "$m" 2>/dev/null; done
+    jq -r '.players[]' "$dir/firewall.json" | while read -r p; do playerctl -p "$p" play 2>/dev/null; done
+    if [ -f "$dir/camera-blocked" ]; then
+        sudo -n /usr/local/bin/camera-block off 2>/dev/null
+        rm -f "$dir/camera-blocked"
+    fi
+    rm -f "$dir/firewall.json"
+}
+
+# ---------- fingerprint ----------
+verify_fingerprint() {
+    exec 9>"$dir/verify.lock"
+    flock -n 9 || return 1 # a verification is already waiting for a finger
+    if timeout 15 fprintd-verify 2>/dev/null | grep -q 'verify-match'; then
+        return 0
+    fi
+    notify-send -a "Privacy" -u critical -t 4000 "Fingerprint not recognised — staying blurred"
+    return 1
+}
+
+case "${1:-}" in
+all)
+    if any_on; then
+        verify_fingerprint && { fast_fade fadeLayersOut; all_off; }
+    else
+        fast_fade fadeLayersIn
+        firewall_up
+        while read -r name x y; do blur_on "$name" "$x" "$y"; done < <(monitors)
+    fi
+    ;;
+focused)
+    read -r name x y < <(focused)
+    if is_on "$name"; then
+        verify_fingerprint && { fast_fade fadeLayersOut; blur_off "$name"; }
+    else
+        fast_fade fadeLayersIn
+        blur_on "$name" "$x" "$y"
+    fi
+    ;;
+off)
+    all_off
+    ;;
+*)
+    echo "usage: privacy-blur all|focused|off" >&2
+    exit 1
+    ;;
+esac
+wait

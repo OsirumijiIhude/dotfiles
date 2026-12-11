@@ -1,0 +1,15 @@
+#!/usr/bin/env bash
+# Bar module: CPU temperature, coloured by how hot it is (blue cool, green, yellow, red hot); load average, clock and model in the
+# tooltip. The CPU icon and the load % are their own modules (custom/cpuicon, cpu), so every label keeps the bar's crisp 10 px font.
+for h in /sys/class/hwmon/hwmon*; do
+    [ "$(cat "$h/name" 2>/dev/null)" = coretemp ] && { temp=$(( $(cat "$h/temp1_input") / 1000 )); break; }
+done
+load=$(cut -d' ' -f1-3 /proc/loadavg)
+mhz=$(awk -F': ' '/^cpu MHz/ {s += $2; n++} END {if (n) printf "%.0f", s / n}' /proc/cpuinfo)
+model=$(awk -F': ' '/^model name/ {print $2; exit}' /proc/cpuinfo)
+tcol() { local t=$1
+    if   [ "$t" -le 35 ]; then echo '#5b9dff'; elif [ "$t" -le 45 ]; then echo '#4dc9e6'; elif [ "$t" -le 55 ]; then echo '#7bd88f'
+    elif [ "$t" -le 65 ]; then echo '#c8e06a'; elif [ "$t" -le 72 ]; then echo '#ffd84d'; elif [ "$t" -le 80 ]; then echo '#ff9f43'
+    elif [ "$t" -le 88 ]; then echo '#ff5c4d'; else echo '#ff2a2a'; fi; }
+text="<span color='$(tcol "${temp:-0}")'>${temp:-?}°C</span>"
+printf '{"text": "%s", "tooltip": "%s\\nLoad average: %s\\nAverage clock: %s MHz\\nTemperature: %s °C"}\n' "$text" "$model" "$load" "${mhz:-?}" "${temp:-?}"

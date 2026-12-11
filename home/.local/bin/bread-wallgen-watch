@@ -1,0 +1,126 @@
+#!/usr/bin/env python3
+"""Keep the Bread wallpaper rotation in sync, by running bread-wallgen when:
+  * an image finishes being copied or moved into ~/Pictures/Bread/Wallpapers
+    or any photo-set subfolder of it
+    (inotify CLOSE_WRITE / MOVED_TO, so half-copied files are never used),
+  * an image is deleted or moved out of that folder (removed from the rotation), or
+  * a monitor is plugged in (Hyprland socket2 "monitoradded"), so wallpapers
+    are regenerated big enough for the new screen.
+Started by Hyprland (exec-once in userprefs.conf). Bursts of events (a folder of
+images, a dock bringing up several screens) are debounced into one run, and a
+run is repeated if more files arrived while it was working.
+"""
+import ctypes
+import ctypes.util
+import os
+import socket
+import struct
+import subprocess
+import threading
+
+WATCH_DIR = os.path.expanduser("~/Pictures/Bread/Wallpapers")
+WALLGEN = os.path.expanduser("~/.local/bin/bread-wallgen")
+IMAGE_EXT = (".png", ".jpg", ".jpeg", ".webp")
+
+IN_CLOSE_WRITE = 0x00000008
+IN_MOVED_TO = 0x00000080
+IN_MOVED_FROM = 0x00000040
+IN_DELETE = 0x00000200
+
+lock = threading.Lock()
+timer = None
+running = False
+dirty = False
+
+
+def run_wallgen():
+    global running, dirty
+    with lock:
+        if running:
+            dirty = True  # rerun once the current run finishes
+            return
+        running = True
+    try:
+        while True:
+            with lock:
+                dirty = False
+            env = dict(os.environ, BREAD_WALLGEN_WAIT="1")
+            subprocess.run([WALLGEN], capture_output=True, env=env)
+            with lock:
+                if not dirty:
+                    break
+    finally:
+        with lock:
+            running = False
+
+
+def schedule(delay):
+    global timer
+    with lock:
+        if timer:
+            timer.cancel()
+        timer = threading.Timer(delay, run_wallgen)
+        timer.daemon = True
+        timer.start()
+
+
+IN_CREATE = 0x00000100
+IN_ISDIR = 0x40000000
+WATCH_MASK = IN_CLOSE_WRITE | IN_MOVED_TO | IN_MOVED_FROM | IN_DELETE | IN_CREATE
+
+
+def watch_folder():
+    """Watch Wallpapers/ and every photo-set subfolder (new subfolders are picked up too)."""
+    os.makedirs(WATCH_DIR, exist_ok=True)
+    libc = ctypes.CDLL(ctypes.util.find_library("c"), use_errno=True)
+    fd = libc.inotify_init1(0)
+    if fd < 0:
+        return
+
+    def add_tree(top):
+        for root, _dirs, _files in os.walk(top):
+            libc.inotify_add_watch(fd, root.encode(), WATCH_MASK)  # re-adding is harmless
+
+    add_tree(WATCH_DIR)
+    header = struct.Struct("iIII")  # wd, mask, cookie, len
+    while True:
+        data = os.read(fd, 65536)
+        off = 0
+        hit = False
+        while off < len(data):
+            _wd, mask, _cookie, length = header.unpack_from(data, off)
+            name = data[off + header.size: off + header.size + length].rstrip(b"\0").decode(errors="replace")
+            off += header.size + length
+            if mask & IN_ISDIR:
+                # a photo-set folder was created, moved in/out or deleted
+                add_tree(WATCH_DIR)
+                hit = True
+            elif name.lower().endswith(IMAGE_EXT) and not name.startswith("."):
+                hit = True
+        if hit:
+            schedule(2.0)
+
+
+def watch_monitors():
+    sig = os.environ.get("HYPRLAND_INSTANCE_SIGNATURE")
+    runtime = os.environ.get("XDG_RUNTIME_DIR", f"/run/user/{os.getuid()}")
+    if not sig:
+        return
+    sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    sock.connect(f"{runtime}/hypr/{sig}/.socket2.sock")
+    buf = b""
+    while True:
+        data = sock.recv(4096)
+        if not data:
+            return
+        buf += data
+        while b"\n" in buf:
+            line, buf = buf.split(b"\n", 1)
+            if line.startswith((b"monitoradded>>", b"monitoraddedv2>>")):
+                schedule(5.0)
+
+
+schedule(15.0)  # once at login: picks up anything added while logged out
+threading.Thread(target=watch_folder, daemon=True).start()
+watch_monitors()
+threading.Event().wait()  # keep the folder watcher alive if Hyprland's socket closes

@@ -1,0 +1,20 @@
+#!/usr/bin/env bash
+# Screen recording toggle.  record region | monitor     Press the same key again to stop.
+# Videos go to ~/Videos/Recordings.
+if pgrep -x wf-recorder >/dev/null; then
+    pkill -INT -x wf-recorder
+    notify-send -a record -t 3000 "Recording saved" "$(ls -t "$HOME/Videos/Recordings" 2>/dev/null | head -1)"
+    exit 0
+fi
+command -v wf-recorder >/dev/null || { notify-send -a record "Missing: wf-recorder" "Install it with: sudo pacman -S wf-recorder"; exit 1; }
+dir="$HOME/Videos/Recordings"; mkdir -p "$dir"
+file="$dir/$(date +%Y-%m-%d_%H-%M-%S).mp4"
+case "${1:-}" in
+    region)  area=$(slurp) || exit 0
+             notify-send -a record -t 1500 "Recording an area" "Press the key again to stop"
+             exec wf-recorder -g "$area" -f "$file" ;;
+    monitor) output=$(hyprctl -j monitors | jq -r '.[] | select(.focused) | .name')
+             notify-send -a record -t 1500 "Recording $output" "Press the key again to stop"
+             exec wf-recorder -o "$output" -f "$file" ;;
+    *)       echo "usage: record region|monitor" >&2; exit 2 ;;
+esac

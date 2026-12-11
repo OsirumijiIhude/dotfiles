@@ -1,0 +1,3 @@
+#!/usr/bin/env bash
+# Old name, kept so the hourly timer and old habits keep working. The script is wall-random.
+exec "$HOME/.local/bin/wall-random" "$@"

@@ -1,0 +1,43 @@
+#!/usr/bin/env bash
+# Battery watcher, started with the session.
+#   on battery        power mode balanced; at 25 % or less: power-saver and the light look (no blur, no animations)
+#   on mains          power mode balanced and the normal look
+#   20 % and 10 %     a warning
+#   5 %               last warning. It never suspends by itself, unless the file ~/.config/hypr/battery-suspend exists
+#                     (then: suspend after 30 s unless plugged in)
+bat=/sys/class/power_supply/BAT0
+[ -d "$bat" ] || exit 0
+saver() { hyprctl eval "if modes then modes.set('saver', $1) end" >/dev/null 2>&1; }
+last_state=""; warned=100
+while sleep 30; do
+    level=$(cat "$bat/capacity"); status=$(cat "$bat/status")
+    if [ "$status" = Discharging ]; then
+        state=battery
+        [ "$level" -le 25 ] && state=low
+    else
+        state=mains; warned=100
+    fi
+    if [ "$state" != "$last_state" ]; then
+        case "$state" in
+            mains|battery) "$(dirname "$0")/power" balanced quiet 2>/dev/null; saver false ;;
+            low)           "$(dirname "$0")/power" saver quiet 2>/dev/null;    saver true ;;
+        esac
+        last_state=$state
+    fi
+    [ "$status" = Discharging ] || continue
+    for mark in 20 10; do
+        if [ "$level" -le "$mark" ] && [ "$warned" -gt "$mark" ]; then
+            notify-send -a battery -u critical "Battery ${level} %" "Plug in soon."; warned=$mark
+        fi
+    done
+    if [ "$level" -le 5 ] && [ "$warned" -gt 5 ]; then
+        warned=5
+        if [ -e "$HOME/.config/hypr/battery-suspend" ]; then      # opt-in only: create this file to allow it
+            notify-send -a battery -u critical "Battery ${level} %" "Suspending in 30 seconds unless plugged in."
+            sleep 30
+            [ "$(cat "$bat/status")" = Discharging ] && systemctl suspend
+        else
+            notify-send -a battery -u critical "Battery ${level} %" "Plug in now, or save your work."
+        fi
+    fi
+done

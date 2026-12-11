@@ -1,0 +1,24 @@
+#!/usr/bin/env bash
+# Caffeine mode: keep the screen from dimming, locking or turning off while idle.
+# Held by its own systemd-inhibit process (hypridle respects it), so it survives
+# waybar restarts and only ends when toggled off, or at logout/reboot.
+#   caffeine            waybar status (JSON)
+#   caffeine toggle     switch on/off
+#   caffeine on|off
+who=Caffeine
+running() { pgrep -f "^systemd-inhibit --what=idle --who=$who " >/dev/null; }
+on()  { running || setsid -f systemd-inhibit --what=idle --who=$who --why="Caffeine mode" --mode=block sleep infinity >/dev/null 2>&1; }
+off() { pkill -f "^systemd-inhibit --what=idle --who=$who "; }
+refresh() { sleep 0.2; pkill -RTMIN+12 waybar; }
+
+case "${1:-}" in
+toggle) if running; then off; else on; fi; refresh ;;
+on) on; refresh ;;
+off) off; refresh ;;
+*)
+    if running; then
+        printf '{"text":"󰅶","class":"activated","tooltip":"<span foreground=\\"#98c379\\">󰅶 Caffeine Mode Active</span>\\nScreen will not dim, lock or turn off while idle"}\n'
+    else
+        printf '{"text":"󰛊","class":"deactivated","tooltip":"<span foreground=\\"#e06c75\\">󰛊 Caffeine Mode Inactive</span>\\nSystem will follow normal power settings"}\n'
+    fi ;;
+esac

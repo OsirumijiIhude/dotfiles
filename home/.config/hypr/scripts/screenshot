@@ -1,0 +1,29 @@
+#!/usr/bin/env bash
+# Screenshots.  screenshot region | freeze | monitor | all
+# region / freeze: select an area, then annotate in satty (copies to the clipboard, saves on request).
+# monitor / all:   saved to ~/Pictures/Screenshots and copied to the clipboard.
+set -u
+dir="$HOME/Pictures/Screenshots"; mkdir -p "$dir"
+file="$dir/$(date +%Y-%m-%d_%H-%M-%S).png"
+
+edit() { satty --filename - --output-filename "$file" --copy-command wl-copy --early-exit; }
+saved() { wl-copy < "$file"; notify-send -a screenshot -t 2500 -i "$file" "Screenshot saved" "$file"; }
+
+case "${1:-}" in
+    region)
+        area=$(slurp) || exit 0
+        grim -g "$area" - | edit ;;
+    freeze)
+        hyprpicker -r -z & picker=$!
+        sleep 0.2
+        area=$(slurp); status=$?
+        kill "$picker" 2>/dev/null
+        [ $status -eq 0 ] || exit 0
+        grim -g "$area" - | edit ;;
+    monitor)
+        output=$(hyprctl -j monitors | jq -r '.[] | select(.focused) | .name')
+        grim -o "$output" "$file" && saved ;;
+    all)
+        grim "$file" && saved ;;
+    *)  echo "usage: screenshot region|freeze|monitor|all" >&2; exit 2 ;;
+esac

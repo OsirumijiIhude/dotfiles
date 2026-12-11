@@ -1,0 +1,30 @@
+#!/usr/bin/env bash
+# Like/unlike the wallpaper on screen (waybar heart next to the wallpaper button).
+# Liked wallpapers come up twice as often in wall-random.
+# Likes are kept by name in ~/Pictures/Bread/Wallpapers/likes.txt (edit freely).
+#   wall-like           waybar status (JSON)
+#   wall-like toggle    like/unlike the current wallpaper
+likes="$HOME/Pictures/Bread/Wallpapers/likes.txt"
+name="$(basename "$(realpath "$HOME/.local/state/wallpaper/current" 2>/dev/null)")"
+name="${name%.*}"
+[ -f "$likes" ] || printf '# Liked wallpapers (twice as likely in the rotation), one name per line\n' >"$likes"
+liked() { grep -qx "$name" "$likes"; }
+
+case "${1:-}" in
+toggle)
+    [ -n "$name" ] || exit 1
+    if liked; then
+        sed -i "/^$name\$/d" "$likes"
+        notify-send -a Wallpapers -r 9411 "Unliked $name"
+    else
+        echo "$name" >>"$likes"
+        notify-send -a Wallpapers -r 9411 "Liked $name" "It will come up twice as often"
+    fi
+    pkill -RTMIN+11 waybar ;;
+*)
+    if liked; then
+        printf '{"text":"󰋑","class":"liked","tooltip":"Liked: %s\\nClick to unlike"}\n' "$name"
+    else
+        printf '{"text":"󰋕","class":"unliked","tooltip":"Like %s (comes up twice as often)"}\n' "$name"
+    fi ;;
+esac

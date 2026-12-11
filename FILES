@@ -1,36 +1,74 @@
 # Every file this repo tracks, as a path inside $HOME. ./sync copies these from my system into the
 # repo; ./install links them back into place on a new machine. Add a line to track a new file.
 
-# Hyprland (on top of HyDE)
-.config/hypr/hyde.conf
-.config/hypr/userprefs.conf
-.config/hypr/keybindings.conf
-.config/hypr/windowrules.conf
-.config/hypr/monitors.conf
+# Hyprland (native Lua config, Hyprland 0.57+)
+.config/hypr/hyprland.lua
+.config/hypr/conf/env.lua
+.config/hypr/conf/monitors.lua
+.config/hypr/conf/input.lua
+.config/hypr/conf/look.lua
+.config/hypr/conf/rules.lua
+.config/hypr/conf/binds.lua
+.config/hypr/conf/extras.lua
+.config/hypr/conf/autostart.lua
 .config/hypr/hypridle.conf
 .config/hypr/hyprlock.conf
-.config/hypr/hyprlock/HyDE.conf
-.config/hypr/hyprlock-bread.conf
 
-# Waybar: my layout, module and styles (HyDE builds config.jsonc and style.css from these)
-.config/waybar/layouts/shiri/02.jsonc
-.config/waybar/modules/island.jsonc
-.config/waybar/styles/shiri.css
-.config/waybar/island-theme.css
+# Helper scripts the Hyprland config calls
+.config/hypr/scripts/check
+.config/hypr/scripts/volume
+.config/hypr/scripts/brightness
+.config/hypr/scripts/screenshot
+.config/hypr/scripts/record
+.config/hypr/scripts/ocr
+.config/hypr/scripts/clipboard
+.config/hypr/scripts/menu
+.config/hypr/scripts/keys
+.config/hypr/scripts/powermenu
+.config/hypr/scripts/power
+.config/hypr/scripts/battery-watch
+.config/hypr/scripts/colors
+
+# Bar
+.config/waybar/config.jsonc
+.config/waybar/style.css
 .config/waybar/user-style.css
+.config/waybar/modules/island.jsonc
+.config/waybar/scripts/cpuinfo
+.config/waybar/scripts/gpuinfo
+.config/waybar/scripts/updates
+
+# Launcher
+.config/rofi/config.rasi
 
 # Terminal and shell
 .config/kitty/kitty.conf
+.config/kitty/theme.conf
 .config/starship/starship.toml
 .config/zsh/user.zsh
 .config/zsh/.zshrc
 .config/fastfetch/config.jsonc
 
-# Scripts the configs above call
+# Wallpaper, privacy and other scripts
+.local/bin/wall-random
+.local/bin/hyde-wall-random
+.local/bin/wall-like
+.local/bin/bread-home
+.local/bin/bread-wallgen
+.local/bin/bread-wallgen-watch
+.local/bin/ghost-monitor-guard
+.local/bin/caffeine
 .local/bin/quote
 .local/bin/youtube-fullscreen.sh
+.local/bin/privacy-blur
 .local/bin/privacy-dot
 .local/bin/privacy-report
 .local/bin/privacy-monitor
 .config/systemd/user/privacy-monitor.service
+.config/systemd/user/wall-random.service
+.config/systemd/user/wall-random.timer
 .config/systemd/user/mpd-mpris.service.d/port.conf
+.config/hypr/scripts/hp-f2-playpause
+.config/waybar/scripts/stopwatch
+.config/hypr/scripts/taphold
+.config/hypr/scripts/airplane-notify

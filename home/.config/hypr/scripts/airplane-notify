@@ -1,0 +1,5 @@
+#!/usr/bin/env bash
+# The flight-mode key (F11) switches Wi-Fi and Bluetooth off and on by itself (the kernel does it). This only shows the result.
+sleep 0.6
+if rfkill list | grep -q "Soft blocked: no"; then notify-send -a "Flight mode" -t 2500 "Flight mode off" "Wi-Fi and Bluetooth are allowed"
+else notify-send -a "Flight mode" -t 2500 "Flight mode on" "Wi-Fi and Bluetooth are off"; fi

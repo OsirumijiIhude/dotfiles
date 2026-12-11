@@ -1,0 +1,10 @@
+#!/usr/bin/env bash
+# Power menu. Nothing happens unless an entry is chosen.
+choice=$(printf '%s\n' "Lock" "Log out" "Suspend" "Restart" "Shut down" | rofi -dmenu -i -p "Power") || exit 0
+case "$choice" in
+    "Lock")      pidof hyprlock >/dev/null || hyprlock ;;
+    "Log out")   hyprctl dispatch 'hl.dsp.exit()' ;;
+    "Suspend")   systemctl suspend ;;
+    "Restart")   systemctl reboot ;;
+    "Shut down") systemctl poweroff ;;
+esac

@@ -1,0 +1,10 @@
+#!/usr/bin/env bash
+# Copy the text in a selected area of the screen (OCR). Uses English and German when installed.
+command -v tesseract >/dev/null || { notify-send -a ocr "Missing: tesseract"; exit 1; }
+langs=$(tesseract --list-langs 2>/dev/null | grep -xE "eng|deu" | paste -sd+)
+[ -n "$langs" ] || { notify-send -a ocr "No OCR language installed" "sudo pacman -S tesseract-data-eng tesseract-data-deu"; exit 1; }
+area=$(slurp) || exit 0
+text=$(grim -g "$area" - | tesseract stdin stdout -l "$langs" 2>/dev/null)
+[ -n "${text//[[:space:]]/}" ] || { notify-send -a ocr -t 2000 "No text found"; exit 0; }
+printf '%s' "$text" | wl-copy
+notify-send -a ocr -t 2500 "Text copied" "$(printf '%s' "$text" | head -c 120)"

@@ -1,0 +1,13 @@
+#!/usr/bin/env bash
+# Bar module: NVIDIA GPU load in % (plain) and temperature, coloured by how hot it is (blue cool, green, yellow, red hot).
+# The GPU icon is its own module (custom/gpuicon). Prints waybar JSON; prints nothing if the GPU cannot be read.
+command -v nvidia-smi >/dev/null || exit 0
+IFS=', ' read -r util temp used total power < <(nvidia-smi --query-gpu=utilization.gpu,temperature.gpu,memory.used,memory.total,power.draw --format=csv,noheader,nounits 2>/dev/null) || exit 0
+[ -n "${util:-}" ] || exit 0
+temp=$(printf "%.0f" "$temp")
+tcol() { local t=$1
+    if   [ "$t" -le 35 ]; then echo '#5b9dff'; elif [ "$t" -le 45 ]; then echo '#4dc9e6'; elif [ "$t" -le 55 ]; then echo '#7bd88f'
+    elif [ "$t" -le 65 ]; then echo '#c8e06a'; elif [ "$t" -le 72 ]; then echo '#ffd84d'; elif [ "$t" -le 80 ]; then echo '#ff9f43'
+    elif [ "$t" -le 88 ]; then echo '#ff5c4d'; else echo '#ff2a2a'; fi; }
+text="${util}% <span color='$(tcol "$temp")'>${temp}°C</span>"
+printf '{"text": "%s", "tooltip": "NVIDIA GPU\\nLoad: %s %%\\nTemperature: %s °C\\nMemory: %s / %s MiB\\nPower: %s W"}\n' "$text" "$util" "$temp" "$used" "$total" "$power"

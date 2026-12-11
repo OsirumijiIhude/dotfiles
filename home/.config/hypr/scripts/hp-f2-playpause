@@ -1,0 +1,14 @@
+#!/usr/bin/env bash
+# F2 on this HP ZBook is the 'privacy screen' key. This model has no privacy screen, so the key never reaches Hyprland as a key press:
+# all Linux sees is a kernel log line ('hp_wmi: Unknown event_id - 20 - 0x14fa'). This follows the kernel log and turns that line
+# into play / pause. (9 Dec 2026: the event is the only unknown HP hotkey event this laptop logs; that it is F2 is to be confirmed
+# by pressing F2 once.) One instance only.
+exec 9>"${XDG_RUNTIME_DIR:-/tmp}/hp-f2-playpause.lock"; flock -n 9 || exit 0
+last=0
+journalctl -k -f -n 0 -o cat 2>/dev/null | while IFS= read -r line; do
+    case "$line" in *"hp_wmi: Unknown event_id - 20 - 0x14fa"*)
+        # held down, the key repeats this line about every 0.2-0.4 s (seen 9 Dec): only the first line of a burst counts
+        now=$(date +%s%3N); gap=$(( now - last )); last=$now; [ "$gap" -lt 700 ] && continue
+        playerctl play-pause; echo "$(date '+%F %T') F2 -> play/pause" >> "${XDG_STATE_HOME:-$HOME/.local/state}/hp-f2-playpause.log" ;;
+    esac
+done

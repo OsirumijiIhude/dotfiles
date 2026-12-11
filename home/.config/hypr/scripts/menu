@@ -1,0 +1,8 @@
+#!/usr/bin/env bash
+# Launcher menus that need a rofi plugin.  menu emoji | calc
+need() { [ -f "/usr/lib/rofi/$1.so" ] || { notify-send -a menu "Missing: $2" "Install it with: sudo pacman -S $2"; exit 1; }; }
+case "${1:-}" in
+    emoji) need emoji rofi-emoji; rofi -modi emoji -show emoji ;;
+    calc)  need calc rofi-calc;   rofi -modi calc -show calc -no-show-match -no-sort -calc-command "echo -n '{result}' | wl-copy" ;;
+    *)     echo "usage: menu emoji|calc" >&2; exit 2 ;;
+esac

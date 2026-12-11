@@ -1,0 +1,68 @@
+#!/usr/bin/env bash
+# Set a random wallpaper, never repeating the one on screen.
+# Used by Super+Alt+Left/Right and the hourly timer (wall-random --auto).
+#
+#   wall-random              a random wallpaper from the current time-of-day mood
+#   wall-random --auto       the same, but not while locked and not within 30 min of the home wallpaper
+#   wall-random --set FILE   show FILE
+#
+# Moods are listed in ~/Pictures/Bread/Wallpapers/moods.txt:
+#   morning 05-11 (winter/monochrome) · afternoon 11-17 (vibrant) · evening 17-05 (golden/dusk)
+# Falls back to any wallpaper if the mood has nothing else to show. Liked wallpapers (wall-like)
+# get a second ticket in the draw.
+#
+# Places: wallpapers in ~/.local/share/wallpapers, the one on screen is the link
+# ~/.local/state/wallpaper/current. No HyDE files are used.
+set -u
+
+wallDir="$(realpath "${WALLPAPER_DIR:-$HOME/.local/share/wallpapers}")"   # real path, so it compares with the picture on screen
+state="$HOME/.local/state/wallpaper"; mkdir -p "$state"
+current="$(realpath "$state/current" 2>/dev/null)"
+moods="$HOME/Pictures/Bread/Wallpapers/moods.txt"
+likes="$HOME/Pictures/Bread/Wallpapers/likes.txt"
+
+if [ "${1:-}" = "--auto" ]; then
+    pgrep -x hyprlock >/dev/null && exit 0
+    stamp="$state/home.stamp"
+    [ -f "$stamp" ] && [ $(( $(date +%s) - $(stat -c %Y "$stamp") )) -lt 1800 ] && exit 0
+fi
+
+mapfile -t walls < <(find -L "$wallDir" -maxdepth 1 -type f \
+    \( -iname '*.jpg' -o -iname '*.jpeg' -o -iname '*.png' -o -iname '*.webp' -o -iname '*.gif' \) \
+    ! -path "$current" | shuf)
+
+if [ -s "$moods" ]; then
+    hour=$((10#$(date +%H)))
+    if [ $hour -ge 5 ] && [ $hour -lt 11 ]; then mood=morning
+    elif [ $hour -ge 11 ] && [ $hour -lt 17 ]; then mood=afternoon
+    else mood=evening; fi
+    mapfile -t names < <(awk -v m="$mood" '!/^[[:space:]]*#/ && $2 == m {print $1}' "$moods")
+    matching=()
+    for w in "${walls[@]}"; do
+        n="$(basename "${w%.*}")"
+        for k in "${names[@]}"; do [ "$n" = "$k" ] && { matching+=("$w"); break; }; done
+    done
+    [ ${#matching[@]} -gt 0 ] && walls=("${matching[@]}")
+fi
+
+if [ -s "$likes" ] && [ ${#walls[@]} -gt 0 ]; then
+    for w in "${walls[@]}"; do
+        grep -qx "$(basename "${w%.*}")" "$likes" && walls+=("$w")
+    done
+    mapfile -t walls < <(printf '%s\n' "${walls[@]}" | shuf)
+fi
+
+[ "${1:-}" = "--set" ] && [ -f "${2:-}" ] && walls=("$(realpath "$2")")
+
+if [ ${#walls[@]} -eq 0 ]; then
+    echo "wall-random: no other wallpapers in $wallDir" >&2
+    exit 1
+fi
+
+new="${walls[0]}"
+ln -fs "$new" "$state/current"
+awww query >/dev/null 2>&1 || { setsid -f awww-daemon --format xrgb >/dev/null 2>&1; sleep 1; }
+(sleep 0.3; pkill -RTMIN+11 waybar) &                      # update the like heart in the bar
+colors="$HOME/.config/hypr/scripts/colors"                 # colours from the wallpaper, if that script is present
+[ -x "$colors" ] && "$colors" "$new" >/dev/null 2>&1          # takes about 0.1 s; run in line so the hourly timer does not cut it off
+exec awww img "$new" --transition-type fade --transition-duration 1.5 --transition-fps 60

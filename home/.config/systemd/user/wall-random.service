@@ -1,0 +1,6 @@
+[Unit]
+Description=Random wallpaper (wall-random --auto)
+
+[Service]
+Type=oneshot
+ExecStart=%h/.local/bin/wall-random --auto

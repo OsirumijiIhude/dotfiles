@@ -1,0 +1,106 @@
+#!/usr/bin/env bash
+# Keep the Bread theme's wallpapers big enough for the largest connected monitor.
+# Originals live in ~/Pictures/Bread/Wallpapers (huge 16-bit PNGs); the theme uses fast 8-bit
+# JPG copies sized to *cover* the biggest screen (taking scale and rotation into
+# account). Copies that are already big enough are left alone; nothing is ever
+# upscaled beyond the original. Run automatically on monitor hotplug by
+# bread-wallgen-watch, or by hand:  bread-wallgen [--force]
+
+src="$HOME/Pictures/Bread/Wallpapers"   # only this subfolder is in the rotation
+dst="$(realpath "$HOME/.local/share/wallpapers")"
+lock="${XDG_RUNTIME_DIR:-/tmp}/bread-wallgen.lock"
+exec 9>"$lock"
+if [ -n "${BREAD_WALLGEN_WAIT:-}" ]; then flock 9; else flock -n 9 || exit 0; fi
+
+# find the live Hyprland session if the inherited one is stale
+hyprctl monitors >/dev/null 2>&1 ||
+    export HYPRLAND_INSTANCE_SIGNATURE="$(ls -t "${XDG_RUNTIME_DIR:-/run/user/$UID}/hypr" 2>/dev/null | head -1)"
+
+# largest physical width/height a wallpaper has to cover (rotated screens swap w/h)
+read -r W H < <(hyprctl monitors -j | jq -r '
+    map(if (.transform % 2) == 1 then {w: .height, h: .width} else {w: .width, h: .height} end)
+    | "\(map(.w) | max) \(map(.h) | max)"')
+[ -n "$W" ] && [ -n "$H" ] || exit 1
+
+current="$(realpath "$HOME/.local/state/wallpaper/current" 2>/dev/null)"
+changed=0 added=0 redo_current=0
+shopt -s nullglob
+# originals may sit directly in Wallpapers/ or in photo-set subfolders
+# (Wallpapers/<photo set>/...); the theme copies are flat, named by file name
+declare -A seen
+while IFS= read -r -d '' png; do
+    name="$(basename "${png%.*}")"
+    if [ -n "${seen[$name]:-}" ]; then
+        notify-send -a "Wallpapers" "Duplicate wallpaper name '$name' — rename one of them" 2>/dev/null
+        continue
+    fi
+    seen[$name]=1
+    out="$dst/$name.jpg"
+    if [ ! -f "$out" ]; then
+        # new file: skip it if it is still being copied (size still changing);
+        # the watcher runs again when the copy finishes
+        s1=$(stat -c %s "$png"); sleep 1; s2=$(stat -c %s "$png")
+        [ "$s1" = "$s2" ] && [ "$s2" -gt 0 ] || continue
+        is_new=1
+    else
+        is_new=0
+    fi
+    if [ "${1:-}" != "--force" ] && [ -f "$out" ]; then
+        read -r w h < <(identify -ping -format '%w %h' "$out" 2>/dev/null)
+        [ "${w:-0}" -ge "$W" ] && [ "${h:-0}" -ge "$H" ] && continue
+    fi
+    # ^ = fill (cover) the WxH box; > = never enlarge the original
+    nice -n 19 magick "$png" -depth 8 -resize "${W}x${H}^>" -quality 92 "$out.tmp.jpg" &&
+        mv -f "$out.tmp.jpg" "$out" && { changed=$((changed + 1)); added=$((added + is_new)); }
+    rm -f "$out.tmp.jpg"
+    [ "$out" = "$current" ] && redo_current=1
+done < <(find "$src" -type f \( -iname '*.png' -o -iname '*.jpg' -o -iname '*.jpeg' -o -iname '*.webp' \) -print0 | sort -z)
+
+# moods: give every wallpaper without an entry in moods.txt a time-of-day mood
+# from its colours (bright or near-greyscale -> morning, reddish/orange -> evening,
+# otherwise afternoon). Hand edits in moods.txt are never overwritten.
+moods="$src/moods.txt"
+touch "$moods"
+for jpg in "$dst"/*.jpg; do
+    name="$(basename "$jpg" .jpg)"
+    grep -q "^$name[[:space:]]" "$moods" && continue
+    read -r r g light sat < <(magick "$jpg" -resize 200x200 -format '%[fx:mean.r] %[fx:mean.g] ' info: \
+        && magick "$jpg" -resize 200x200 -colorspace HSL -format '%[fx:mean.b] %[fx:mean.g]\n' info:)
+    mood=$(awk -v r="$r" -v g="$g" -v l="$light" -v s="$sat" 'BEGIN{
+        if (l > 0.6 || s < 0.13) print "morning"; else if (r - g >= 0.05) print "evening"; else print "afternoon" }')
+    printf '%s %s # auto\n' "$name" "$mood" >>"$moods"
+done
+
+# removals: drop theme copies whose original is gone from Bread/Wallpapers.
+# Safety: if the source folder is missing or has no images, remove nothing.
+removed=0 current_removed=0
+mapfile -t have < <(find "$src" -type f \( -iname '*.png' -o -iname '*.jpg' -o -iname '*.jpeg' -o -iname '*.webp' \) -printf '%f\n' 2>/dev/null | sed 's/\.[^.]*$//')
+if [ ${#have[@]} -gt 0 ]; then
+    declare -A keep
+    for n in "${have[@]}"; do keep[$n]=1; done
+    for jpg in "$dst"/*.jpg; do
+        name="$(basename "$jpg" .jpg)"
+        [ -n "${keep[$name]:-}" ] && continue
+        [ "$jpg" = "$current" ] && current_removed=1
+        rm -f "$jpg" && removed=$((removed + 1))
+        sed -i "/^$name [a-z]* # auto\$/d" "$src/moods.txt" 2>/dev/null   # drop its auto-assigned mood
+    done
+fi
+if [ $current_removed -eq 1 ]; then
+    "$HOME/.local/bin/wall-random" >/dev/null 2>&1   # the one on screen was removed
+    redo_current=0
+fi
+
+if [ $redo_current -eq 1 ]; then
+    "$HOME/.local/bin/wall-random" --set "$current" >/dev/null 2>&1
+fi
+if [ $added -gt 0 ]; then
+    notify-send -a "Wallpapers" "Added $added new Bread wallpaper$([ $added -gt 1 ] && echo s) to the rotation"
+fi
+if [ $removed -gt 0 ]; then
+    notify-send -a "Wallpapers" "Removed $removed Bread wallpaper$([ $removed -gt 1 ] && echo s) from the rotation"
+fi
+if [ $((changed - added)) -gt 0 ]; then
+    notify-send -a "Wallpapers" "Bread wallpapers resized for ${W}×${H} ($((changed - added)) images)"
+fi
+echo "target ${W}x${H}: added $added, resized $((changed - added)), removed $removed"

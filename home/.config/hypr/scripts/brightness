@@ -1,0 +1,9 @@
+#!/usr/bin/env bash
+# Brightness keys.  brightness up | down
+case "${1:-}" in
+    up)   brightnessctl -q -e4 -n2 set 5%+ ;;
+    down) brightnessctl -q -e4 -n2 set 5%- ;;
+    *)    echo "usage: brightness up|down" >&2; exit 2 ;;
+esac
+pct=$(brightnessctl -m | cut -d, -f4 | tr -d '%')
+notify-send -a brightness -t 1500 -h string:x-canonical-private-synchronous:brightness -h "int:value:${pct}" "Brightness ${pct} %"

@@ -1,0 +1,10 @@
+#!/usr/bin/env bash
+# One key, two jobs: a short press does one thing, holding it does another.
+#   taphold hold <id> <command...>   bound with long_press: runs the command and remembers that this press was a long one
+#   taphold tap  <id> <command...>   bound with release:    runs the command, unless this press was a long one
+d="${XDG_RUNTIME_DIR:-/tmp}/taphold"; mkdir -p "$d"; mode=$1; id=$2; shift 2
+case "$mode" in
+    hold) date +%s > "$d/$id"; exec "$@" ;;
+    tap)  if [ -f "$d/$id" ]; then age=$(( $(date +%s) - $(cat "$d/$id") )); rm -f "$d/$id"; [ "$age" -lt 15 ] && exit 0; fi
+          exec "$@" ;;
+esac

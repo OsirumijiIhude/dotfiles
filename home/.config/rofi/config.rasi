@@ -1,0 +1,43 @@
+/* Rofi: launcher, window switcher, clipboard, power menu, key list. One small theme, no HyDE. */
+
+configuration {
+    modi:                "drun,window,filebrowser";
+    show-icons:          true;
+    icon-theme:          "Tela-circle-dracula";
+    font:                "JetBrainsMono Nerd Font 11";
+    drun-display-format: "{name}";
+    display-drun:        "Apps";
+    display-window:      "Windows";
+    display-filebrowser: "Files";
+}
+
+* {
+    bg:      #1e1e2ee6;
+    bg-alt:  #313244cc;
+    fg:      #cdd6f4;
+    muted:   #a6adc8;
+    accent:  #ca9ee6;
+
+    background-color: transparent;
+    text-color:       @fg;
+}
+
+/* Colours from the wallpaper override the defaults above (written by ~/.config/hypr/scripts/colors). */
+@import "colors.rasi"
+
+window {
+    width:            38%;
+    border:           2px;
+    border-color:     @accent;
+    border-radius:    12px;
+    background-color: @bg;
+}
+mainbox      { padding: 12px; spacing: 10px; children: [ inputbar, listview ]; }
+inputbar     { padding: 8px 12px; spacing: 8px; border-radius: 8px; background-color: @bg-alt; children: [ prompt, entry ]; }
+prompt       { text-color: @accent; }
+entry        { placeholder: "Type to filter"; placeholder-color: @muted; }
+listview     { lines: 10; columns: 1; spacing: 4px; fixed-height: false; scrollbar: false; }
+element      { padding: 6px 10px; spacing: 10px; border-radius: 8px; }
+element selected.normal, element selected.active, element selected.urgent { background-color: @accent; text-color: #1e1e2e; }
+element-icon { size: 1.3em; }
+element-text { text-color: inherit; vertical-align: 0.5; }

@@ -1,0 +1,9 @@
+[Unit]
+Description=Change wallpaper every hour (Bread moods switch at 05, 11 and 17h)
+
+[Timer]
+OnCalendar=hourly
+AccuracySec=1min
+
+[Install]
+WantedBy=timers.target
