@@ -44,7 +44,7 @@ def check():
             ["awww", "img", os.path.realpath(os.path.expanduser("~/.local/state/wallpaper/current"))],
             capture_output=True)).start()
     subprocess.run(["pkill", "-x", "waybar"])
-    subprocess.run(["hyprctl", "dispatch", 'hl.dsp.exec_cmd("waybar")'], capture_output=True)
+    subprocess.run(["hyprctl", "dispatch", 'hl.dsp.exec_cmd("waybar-start")'], capture_output=True)
     new = set(ghosts) - warned
     if new:
         warned.update(new)

@@ -37,6 +37,9 @@
 .config/waybar/scripts/cpuinfo
 .config/waybar/scripts/gpuinfo
 .config/waybar/scripts/updates
+.local/bin/waybar-start
+.local/bin/waybar-watch
+.local/bin/waybar-island
 
 # Launcher
 .config/rofi/config.rasi
@@ -61,6 +64,7 @@
 .local/bin/quote
 .local/bin/youtube-fullscreen.sh
 .local/bin/privacy-blur
+.local/bin/privacy-blur-layer
 .local/bin/privacy-dot
 .local/bin/privacy-report
 .local/bin/privacy-monitor

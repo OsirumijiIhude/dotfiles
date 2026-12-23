@@ -1,0 +1,533 @@
+#!/usr/bin/env python3
+"""
+Media island for Waybar, in the middle of the bar, a bit like the iPhone's Dynamic Island.
+
+While anything plays (rmpc/mpd, YouTube Music in Firefox or Chrome, mpv, ...) it takes over the
+middle of the bar: a small moving waveform, the song and its artists, the line of the lyrics being
+sung right now, and previous / play-pause / next buttons. Paused, it shrinks back beside the
+workspaces. The colours of the album art tint the island and the bar. When nothing is playing or
+paused, it disappears and the bar goes back to its usual colours.
+
+Lyrics come from the .lrc files next to the songs in ~/Music (see ~/.local/bin/music-lyrics), or
+for anything else (YouTube Music in a browser) from LRCLIB, kept in ~/.cache/waybar-island/lyrics.
+Only lyrics with real timings are shown.
+
+    waybar-island              the island itself (Waybar runs this and reads what it prints)
+    waybar-island button NAME  one button: prev, toggle or next (redrawn on signal 14)
+    waybar-island do ACTION    previous / play-pause / next, on the player the island shows
+    waybar-island focus        jump to the window of the player the island shows
+
+Set up in ~/.config/waybar/modules/island.jsonc, styled in ~/.config/waybar/user-style.css.
+The artwork colours go in ~/.config/waybar/island-theme.css.
+"""
+
+import colorsys
+import hashlib
+import html
+import json
+import bisect
+import math
+import os
+import re
+import subprocess
+import sys
+import threading
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+from pathlib import Path
+
+WIDTH = 34                 # characters of song text shown; longer ones scroll inside this window
+WIDTH_WITH_LYRICS = 30     # ... and while lyrics show beside it
+LYRICS_WIDTH = 60          # at most this many characters of lyrics (the space fits the song's longest line)
+BARS = 5                   # waveform bars
+FPS = 10
+SIGNAL = 14                # Waybar redraws the buttons on SIGRTMIN+14
+
+HOME = Path.home()
+WAYBAR = HOME / ".config/waybar"
+THEME = WAYBAR / "island-theme.css"
+USER_STYLE = WAYBAR / "user-style.css"
+CACHE = HOME / ".cache/waybar-island"
+STATE = Path(os.environ.get("XDG_RUNTIME_DIR", "/tmp")) / "waybar-island.json"
+MUSIC = HOME / "Music"
+
+NEUTRAL_THEME = """/* Colours for the media island, written by ~/.local/bin/waybar-island.
+   Nothing is playing, so the bar keeps its usual colours. */
+@define-color island-accent @main-fg;
+@define-color island-on-accent @main-bg;
+@define-color island-bg @main-bg;
+"""
+
+
+def run(*args, timeout=2):
+    try:
+        return subprocess.run(args, capture_output=True, text=True, timeout=timeout).stdout
+    except (subprocess.SubprocessError, OSError):
+        return ""
+
+
+# ---------- Which player to show ----------
+
+SEP = "\x1f"
+FIELDS = ["instance", "status", "title", "artist", "album", "art", "length", "position"]
+FORMAT = SEP.join("{{%s}}" % f for f in
+                  ["playerInstance", "status", "xesam:title", "xesam:artist", "xesam:album", "mpris:artUrl",
+                   "mpris:length", "position"])
+
+
+def players_by_recency():
+    """Player names, most recently active first (playerctld keeps this list)."""
+    out = run("busctl", "--user", "get-property", "org.mpris.MediaPlayer2.playerctld",
+              "/org/mpris/MediaPlayer2", "com.github.altdesktop.playerctld", "PlayerNames")
+    return [w.strip('"').replace("org.mpris.MediaPlayer2.", "") for w in out.split()[2:]]
+
+
+def pick_player():
+    """The player to show: the most recent one that's playing, otherwise the most recent paused one.
+    Stopped players (an idle browser tab) never hide one that's paused."""
+    players = []
+    for line in run("playerctl", "-a", "metadata", "--format", FORMAT).splitlines():
+        parts = line.split(SEP)
+        if len(parts) == len(FIELDS):
+            player = dict(zip(FIELDS, parts))
+            if player["status"] in ("Playing", "Paused") and player["title"].strip():
+                players.append(player)
+    if not players:
+        return None
+    order = players_by_recency()
+    rank = lambda p: order.index(p["instance"]) if p["instance"] in order else len(order)
+    players.sort(key=lambda p: (p["status"] != "Playing", rank(p)))
+    return players[0]
+
+
+def clean_artist(artist):
+    # YouTube's auto-generated channels are called "Artist - Topic"
+    return artist.removesuffix(" - Topic").strip()
+
+
+# ---------- Colours from the album art ----------
+
+def art_file(url):
+    """A local copy of the artwork, or None. Web artwork is downloaded once and kept in ~/.cache."""
+    if not url:
+        return None
+    if url.startswith("file://"):
+        path = Path(urllib.request.url2pathname(url[7:]))
+        return path if path.is_file() else None
+    if url.startswith(("http://", "https://")):
+        CACHE.mkdir(parents=True, exist_ok=True)
+        path = CACHE / hashlib.sha1(url.encode()).hexdigest()
+        if not path.exists():
+            try:
+                request = urllib.request.Request(url, headers={"User-Agent": "waybar-island"})
+                with urllib.request.urlopen(request, timeout=6) as response:
+                    path.write_bytes(response.read(5_000_000))
+            except OSError:
+                return None
+        return path
+    return None
+
+
+def accent_from(path):
+    """The most vivid colour in the artwork, made light enough to read on the dark bar."""
+    try:
+        from PIL import Image
+        with Image.open(path) as image:
+            small = image.convert("RGB").resize((48, 48))
+            pixels = list(small.get_flattened_data() if hasattr(small, "get_flattened_data") else small.getdata())
+    except Exception:
+        return None
+    buckets = {}
+    for r, g, b in pixels:
+        key = (r // 24, g // 24, b // 24)
+        total = buckets.setdefault(key, [0, 0, 0, 0])
+        total[0] += r; total[1] += g; total[2] += b; total[3] += 1
+    best, best_score = None, -1
+    for r, g, b, n in buckets.values():
+        h, l, s = colorsys.rgb_to_hls(r / n / 255, g / n / 255, b / n / 255)
+        score = n * (0.15 + s) * (1 if 0.12 < l < 0.9 else 0.2)     # common and colourful, not black or white
+        if score > best_score:
+            best, best_score = (h, l, s), score
+    h, l, s = best
+    if s < 0.12:                         # black and white artwork: a soft neutral
+        s = 0.0
+    l = max(l, 0.68)                     # readable on the dark bar
+    s = min(s, 0.75)
+    r, g, b = colorsys.hls_to_rgb(h, l, s)
+    return "#%02x%02x%02x" % (round(r * 255), round(g * 255), round(b * 255))
+
+
+def tint(hex_colour, towards_white):
+    r, g, b = (int(hex_colour[i:i + 2], 16) for i in (1, 3, 5))
+    mix = lambda c: round(c + (255 - c) * towards_white)
+    return "#%02x%02x%02x" % (mix(r), mix(g), mix(b))
+
+
+# While a song plays, the workspaces pill shrinks to nothing so the island has the whole middle
+TAKE_THE_MIDDLE = """
+window#waybar #pill.center, window#waybar #pill.center * {
+    font-size: 0; padding: 0; margin: 0; min-width: 0; min-height: 0;
+    border-width: 0; background: transparent; box-shadow: none;
+}
+window#waybar #custom-island { margin-left: 0; }
+"""
+
+
+def write_theme(accent, full=False):
+    """Tint the bar with the artwork colour (or put it back), then make Waybar reload its style.
+    Waybar only notices changes to user-style.css itself, so that file is rewritten unchanged."""
+    if accent:
+        r, g, b = (int(accent[i:i + 2], 16) for i in (1, 3, 5))
+        on_accent = "#11111b" if (0.299 * r + 0.587 * g + 0.114 * b) > 140 else "#f5f5f7"
+        css = f"""/* Colours for the media island, written by ~/.local/bin/waybar-island from the album art. */
+@define-color island-accent {accent};
+@define-color island-on-accent {on_accent};
+@define-color island-bg mix(@main-bg, @island-accent, 0.16);
+
+window#waybar #pill {{ background-color: mix(@main-bg, @island-accent, 0.10); border-color: mix(@main-bg, @island-accent, 0.10); }}
+#workspaces button.active {{ background: @island-accent; color: @island-on-accent; }}
+"""
+    else:
+        css = NEUTRAL_THEME
+    if full:
+        css += TAKE_THE_MIDDLE
+    try:
+        if THEME.exists() and THEME.read_text() == css:
+            return
+        THEME.write_text(css)
+        with open(USER_STYLE, "r+") as style:
+            content = style.read()
+            style.seek(0)
+            style.write(content)
+            style.truncate()
+    except OSError:
+        pass
+
+
+# ---------- Lyrics ----------
+
+TIME = re.compile(r"\[(\d+):(\d+(?:\.\d+)?)\]")
+
+
+def parse_lrc(text):
+    """[(seconds, line), ...] from an .lrc file, or [] if it has no real timings."""
+    if "[re:music-lyrics untimed]" in text:
+        return []
+    lines = []
+    for raw in text.splitlines():
+        stamps = TIME.findall(raw)
+        words = TIME.sub("", raw).strip()
+        for minutes, seconds in stamps:
+            lines.append((int(minutes) * 60 + float(seconds), words))
+    lines.sort()
+    return lines
+
+
+def lrc_headers(text):
+    return {k: v.strip() for k, v in re.findall(r"^\[(ar|ti|al|length):([^\]]*)\]", text, re.M)}
+
+
+def plain(text):
+    """Lowercase, without bracketed extras like (Official Video), for matching titles."""
+    text = re.sub(r"[\[(][^\])]*[\])]", "", text.lower())
+    return re.sub(r"\s+", " ", text).strip(" -")
+
+
+def local_lyrics(artist, title, length):
+    """An .lrc file in ~/Music for this song (artist and title match, closest length wins)."""
+    best, best_gap = None, None
+    for lrc in MUSIC.rglob("*.lrc"):
+        try:
+            text = lrc.read_text(errors="replace")
+        except OSError:
+            continue
+        head = lrc_headers(text)
+        if plain(head.get("ti", "")) != plain(title):
+            continue
+        if plain(head.get("ar", "")) not in plain(artist) and plain(artist) not in plain(head.get("ar", "")):
+            continue
+        minutes, _, seconds = head.get("length", "0:0").partition(":")
+        try:
+            gap = abs(int(minutes) * 60 + int(seconds or 0) - length)
+        except ValueError:
+            gap = 999
+        if best is None or gap < best_gap:
+            best, best_gap = text, gap
+    return best
+
+
+def online_lyrics(artist, title, length):
+    """Timed lyrics from LRCLIB, saved in ~/.cache so each song is only looked up once."""
+    folder = CACHE / "lyrics"
+    folder.mkdir(parents=True, exist_ok=True)
+    key = hashlib.sha1(f"{plain(artist)}|{plain(title)}|{round(length / 5)}".encode()).hexdigest()
+    saved, none = folder / f"{key}.lrc", folder / f"{key}.none"
+    if saved.exists():
+        return saved.read_text()
+    if none.exists() and time.time() - none.stat().st_mtime < 7 * 24 * 3600:
+        return None
+    query = {"artist_name": artist, "track_name": plain(title) or title}
+    if length:
+        query["duration"] = round(length)
+    try:
+        request = urllib.request.Request("https://lrclib.net/api/get?" + urllib.parse.urlencode(query),
+                                         headers={"User-Agent": "waybar-island (personal script)"})
+        with urllib.request.urlopen(request, timeout=10) as response:
+            synced = json.loads(response.read()).get("syncedLyrics")
+    except urllib.error.HTTPError:
+        synced = None
+    except (OSError, ValueError):
+        return None                      # offline: try again next time
+    if synced:
+        saved.write_text(synced)
+        return synced
+    none.touch()
+    return None
+
+
+# ---------- The island ----------
+
+class Island:
+    def __init__(self):
+        self.player = None
+        self.accent = None
+        self.art_url = None
+        self.lock = threading.Lock()
+        self.offset = 0
+        self.text_key = None
+        self.hold = 0
+        self.lyrics = []             # [(seconds, line)] for the current song
+        self.lyrics_key = None
+        self.started_at = None       # when the song would have started, if played straight through
+        self.lyrics_width = 0
+
+    def watch(self):
+        """Check the players twice a second."""
+        last_state = None
+        while True:
+            player = pick_player()
+            with self.lock:
+                self.player = player
+                if player:
+                    self.follow_position(player)
+            song = (player["instance"], player["title"], player["artist"]) if player else None
+            if song != self.lyrics_key:
+                self.lyrics_key, self.lyrics = song, []
+                if player:
+                    threading.Thread(target=self.load_lyrics, args=(player,), daemon=True).start()
+            url = player["art"] if player else None
+            if url != self.art_url:
+                self.art_url = url
+                threading.Thread(target=self.load_art, args=(url,), daemon=True).start()
+            state = {"status": player["status"], "instance": player["instance"]} if player else {}
+            if state != last_state:
+                last_state = state
+                STATE.write_text(json.dumps(state))
+                run("pkill", f"-RTMIN+{SIGNAL}", "-x", "waybar")
+                if player:
+                    write_theme(self.accent, full=player["status"] == "Playing")
+                else:
+                    write_theme(None)
+            time.sleep(0.5)
+
+    def load_art(self, url):
+        path = art_file(url)
+        accent = accent_from(path) if path else None
+        if url == self.art_url:
+            self.accent = accent
+            player = self.player
+            if player:
+                write_theme(accent, full=player["status"] == "Playing")
+
+    def follow_position(self, player):
+        """Keep a steady clock for the song. Players report their position a little late and unevenly,
+        so small differences are ignored (otherwise the lyrics would flick back a line for a moment);
+        only a real jump, like seeking or a new song, moves the clock."""
+        try:
+            position = int(player["position"] or 0) / 1e6
+        except ValueError:
+            return
+        start = time.monotonic() - position
+        if player["status"] != "Playing":
+            self.started_at = start                          # paused: hold exactly where it is
+        elif self.started_at is None or abs(start - self.started_at) > 1.5:
+            self.started_at = start
+
+    def load_lyrics(self, player):
+        artist, title = clean_artist(player["artist"]), player["title"].strip()
+        try:
+            length = int(player["length"] or 0) / 1e6
+        except ValueError:
+            length = 0
+        text = local_lyrics(artist, title, length) or online_lyrics(artist, title, length)
+        lines = parse_lrc(text) if text else []
+        if (player["instance"], player["title"], player["artist"]) == self.lyrics_key:
+            self.lyrics_width = min(LYRICS_WIDTH, max((len(w) for _, w in lines), default=0))
+            self.lyrics = lines
+
+    def lyric_line(self, playing):
+        """The line being sung now, and the spaces after it. The space is as wide as the song's longest
+        line, so the island keeps one size through the song instead of jumping with every line."""
+        lines = self.lyrics
+        if not lines or not playing or self.started_at is None:
+            return None
+        now = time.monotonic() - self.started_at + 0.2
+        i = bisect.bisect_right([t for t, _ in lines], now) - 1
+        words = (lines[i][1] if i >= 0 else "") or "♪"
+        width = max(self.lyrics_width, 1)
+        if len(words) > width:
+            words = words[:width - 1].rstrip() + "…"
+        return words, " " * (width - len(words))
+
+    def wave(self, t, playing):
+        """Bars that rise and fall like a song's waveform while playing, and rest while paused."""
+        levels = "▁▂▃▄▅▆▇"
+        bars = ""
+        for i in range(BARS):
+            if playing:
+                v = (0.5 + 0.28 * math.sin(t * (2.1 + i * 0.37) + i * 1.7)
+                     + 0.2 * math.sin(t * (5.3 + i * 0.91) + i * 0.6)
+                     + 0.1 * math.sin(t * 11.0 + i * 2.3))
+                bars += levels[max(0, min(len(levels) - 1, round(v * (len(levels) - 1))))]
+            else:
+                bars += levels[0]
+        return bars
+
+    def song_text(self, title, artists, width=WIDTH):
+        """Title · artists as (character, part) pairs. Longer than the window, it scrolls inside it,
+        so the bar never jumps about."""
+        chars = [(c, "title") for c in title]
+        if artists:
+            chars += [(c, "dot") for c in " · "] + [(c, "artist") for c in artists]
+        if len(chars) <= width:
+            self.offset, self.text_key = 0, None
+            return chars
+        key = title + "\n" + artists
+        if key != self.text_key:
+            self.text_key, self.offset, self.hold = key, 0, FPS * 2      # a 2 second pause at the start
+        loop = chars + [(" ", "dot")] * 6
+        shown = (loop * 2)[self.offset:self.offset + width]
+        if self.hold > 0:
+            self.hold -= 1
+        else:
+            self.offset = (self.offset + 1) % len(loop)
+            if self.offset == 0:
+                self.hold = FPS * 2
+        return shown
+
+    def frame(self, t):
+        with self.lock:
+            player = self.player
+        if not player:
+            return {"text": "", "class": "empty"}
+        playing = player["status"] == "Playing"
+        title = player["title"].strip()
+        artists = clean_artist(player["artist"])
+        lyric = self.lyric_line(playing)
+        shown = self.song_text(title, artists, WIDTH_WITH_LYRICS if lyric else WIDTH)
+
+        # The waveform in the artwork colour; the title in a pale tint of it, the artists a little
+        # dimmer. Paused: everything dims and the bars rest.
+        accent = self.accent
+        colours = {"title": tint(accent, 0.78), "dot": tint(accent, 0.45), "artist": tint(accent, 0.6)} if accent else {}
+        dim = {"title": "100%", "dot": "45%", "artist": "72%"} if playing else {"title": "65%", "dot": "35%", "artist": "50%"}
+        wave_attrs = 'size="140%" letter_spacing="1400"' + (f' color="{accent}"' if accent else "") + ("" if playing else ' alpha="45%"')
+        wave = f"<span {wave_attrs}>{self.wave(t, playing)}</span>"
+        song, run_part, run_text = "", None, ""
+        for c, part in shown + [("", None)]:
+            if part != run_part and run_text:
+                colour = f' color="{colours[run_part]}"' if colours else ""
+                song += f'<span alpha="{dim[run_part]}"{colour}>{html.escape(run_text)}</span>'
+                run_text = ""
+            run_part = part
+            run_text += c
+
+        text = f"{wave} {song}"
+        if lyric:
+            words, after = lyric
+            colour = f' color="{tint(accent, 0.88)}"' if accent else ""
+            divider_colour = f' color="{tint(accent, 0.45)}"' if accent else ""
+            text += f'  <span alpha="30%"{divider_colour}>│</span>  <span{colour} weight="500">{html.escape(words)}</span>{after}'
+
+        album = player["album"].strip()
+        tooltip = "\n".join(filter(None, [title, artists, album]))
+        return {"text": text, "tooltip": tooltip, "class": "playing" if playing else "paused"}
+
+    def run(self):
+        threading.Thread(target=self.watch, daemon=True).start()
+        last = None
+        while True:
+            line = json.dumps(self.frame(time.monotonic()), ensure_ascii=False)
+            if line != last:
+                print(line, flush=True)
+                last = line
+            time.sleep(1 / FPS)
+
+
+# ---------- Buttons and actions ----------
+
+ICONS = {"prev": "󰒮", "next": "󰒭", "play": "󰐊", "pause": "󰏤"}
+
+
+def button(name):
+    try:
+        state = json.loads(STATE.read_text())
+    except (OSError, ValueError):
+        state = {}
+    if not state:
+        print(json.dumps({"text": ""}))
+        return
+    if name == "toggle":
+        playing = state.get("status") == "Playing"
+        icon, tip = (ICONS["pause"], "Pause") if playing else (ICONS["play"], "Play")
+    else:
+        icon, tip = ICONS[name], "Previous" if name == "prev" else "Next"
+    print(json.dumps({"text": icon, "tooltip": tip, "class": name}, ensure_ascii=False))
+
+
+def do(action):
+    player = pick_player()
+    if player:
+        run("playerctl", "-p", player["instance"], action)
+        time.sleep(0.15)
+        state = {"status": run("playerctl", "-p", player["instance"], "status").strip(), "instance": player["instance"]}
+        STATE.write_text(json.dumps(state))
+        run("pkill", f"-RTMIN+{SIGNAL}", "-x", "waybar")
+
+
+def focus():
+    """Bring up the window that's playing: rmpc for mpd, otherwise the browser or player itself."""
+    player = pick_player()
+    if not player:
+        return
+    name = player["instance"].split(".")[0]
+    windows = {"chromium": "^(google-chrome|chromium|brave-browser)$",
+               "firefox": "^(firefox|firefox-developer-edition)$",
+               "mpv": "^mpv$"}
+    if name == "mpd":
+        clients = json.loads(run("hyprctl", "clients", "-j") or "[]")
+        if any(c.get("title") == "rmpc" for c in clients):
+            run("hyprctl", "dispatch", "focuswindow", "title:^rmpc$")
+        else:
+            run("hyprctl", "dispatch", "exec", "kitty --title rmpc rmpc")
+    elif name in windows:
+        run("hyprctl", "dispatch", "focuswindow", f"class:{windows[name]}")
+
+
+if __name__ == "__main__":
+    command = sys.argv[1] if len(sys.argv) > 1 else "island"
+    if command == "island":
+        try:
+            Island().run()
+        except (BrokenPipeError, KeyboardInterrupt):
+            os._exit(0)                  # Waybar closed the pipe (reload or quit): leave quietly
+    elif command == "button" and len(sys.argv) > 2:
+        button(sys.argv[2])
+    elif command == "do" and len(sys.argv) > 2 and sys.argv[2] in ("previous", "play-pause", "next"):
+        do(sys.argv[2])
+    elif command == "focus":
+        focus()
+    else:
+        print(__doc__)

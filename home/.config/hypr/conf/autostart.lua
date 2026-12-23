@@ -17,7 +17,8 @@ hl.on("hyprland.start", function()
     -- Desktop
     start("/usr/lib/polkit-kde-authentication-agent-1")     -- password prompts for admin actions
     -- The bar, launcher and terminal read colour files written by scripts/colors; on a new machine they do not exist yet.
-    start("sh -c '[ -f ~/.config/waybar/colors.css ] || " .. cfg.scripts .. "colors; exec waybar'")
+    start("sh -c '[ -f ~/.config/waybar/colors.css ] || " .. cfg.scripts .. "colors; exec waybar-start'")
+    start("waybar-watch")                                     -- reloads the bar if it stops repainting
     start("dunst")
     start("awww-daemon")                                      -- wallpaper; shows the last one again
     start("hypridle")                                         -- dim, lock, screen off when idle

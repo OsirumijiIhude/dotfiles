@@ -43,6 +43,7 @@
         "tooltip": true,
         "on-click": "kitty --class privacy-report --title 'Privacy report' -e privacy-report"
     },
+    // Keep the seconds (%S) in both formats: ~/.local/bin/waybar-watch takes a bar that does not change for a frozen one.
     "clock": {
         "interval": 1,
         "format": "{:%H:%M:%S  󰃭 %a %d %b %Y}",

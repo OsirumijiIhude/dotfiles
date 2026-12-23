@@ -1,0 +1,12 @@
+#!/bin/sh
+# Start the bar and keep what it prints: GTK reports drawing failures there, and without a log they are lost.
+# Log: ~/.local/state/waybar/waybar.log (at 5 MB it becomes waybar.log.old).
+dir="$HOME/.local/state/waybar"
+log="$dir/waybar.log"
+mkdir -p "$dir"
+[ "$(stat -c %s "$log" 2>/dev/null || echo 0)" -gt 5000000 ] && mv -f "$log" "$log.old"
+echo "=== started $(date '+%F %T')" >> "$log"
+# style.css needs the media island's colours; on a new machine nothing has written them yet.
+theme="$HOME/.config/waybar/island-theme.css"
+[ -e "$theme" ] || printf '@define-color island-%s;\n' 'accent @main-fg' 'on-accent @main-bg' 'bg @main-bg' > "$theme"
+exec waybar >> "$log" 2>&1

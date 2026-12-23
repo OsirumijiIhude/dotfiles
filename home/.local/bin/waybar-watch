@@ -1,0 +1,198 @@
+#!/usr/bin/env python3
+"""Notice when the bar has stopped repainting, and bring it back.
+
+Waybar sometimes stops drawing while its process keeps running (https://github.com/Alexays/Waybar/issues/4998;
+seen here 22 Dec 2026: the clock stood at 23:23:18 for half an hour). Nothing inside Waybar recovers from that.
+
+The bar has a clock with seconds, so its picture must change every second. Every 10 s this compares two pictures of the
+left part of the bar taken 2.2 s apart. Only the solid background of the pills counts, because the gaps between them show
+whatever is behind the bar. After three still pairs in a row it reloads the bar (SIGUSR2), and restarts it if that does
+not help. Nothing is checked while the bar is hidden, covered or locked, or the screen is off. No picture is saved.
+
+    waybar-watch          keep watching (started by Hyprland, conf/autostart.lua)
+    waybar-watch check    one check of each bar, changes nothing
+
+What it did: ~/.local/state/waybar/watch.log      What Waybar printed: ~/.local/state/waybar/waybar.log
+"""
+
+import collections
+import fcntl
+import json
+import os
+import signal
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+EVERY = 10            # seconds between checks
+GAP = 2.2             # seconds between the two pictures
+STRIKES = 3           # still pairs in a row before acting
+REST = 1800           # seconds to leave a screen alone after a restart that did not help
+PART = 0.30           # how much of the bar to look at, from the left (holds the clock)
+LOG = Path.home() / ".local/state/waybar/watch.log"
+
+
+def out(*args, binary=False):
+    try:
+        done = subprocess.run(args, capture_output=True, timeout=8)
+    except (OSError, subprocess.SubprocessError):
+        return b"" if binary else ""
+    return done.stdout if binary else done.stdout.decode(errors="replace")
+
+
+def log(text):
+    line = f"{time.strftime('%Y-%m-%d %H:%M:%S')} {text}"
+    print(line, flush=True)
+    LOG.parent.mkdir(parents=True, exist_ok=True)
+    with LOG.open("a") as f:
+        f.write(line + "\n")
+
+
+def bar_pids():
+    return [int(p) for p in out("pgrep", "-u", str(os.getuid()), "-x", "waybar").split()]
+
+
+def visible_bars():
+    """{screen: grim area} for each bar that can be seen right now."""
+    try:
+        monitors = json.loads(out("hyprctl", "monitors", "-j"))
+        spaces = {w["id"]: w for w in json.loads(out("hyprctl", "workspaces", "-j"))}
+        layers = json.loads(out("hyprctl", "layers", "-j"))
+    except (ValueError, KeyError, TypeError):
+        return {}
+    if out("pgrep", "-x", "hyprlock"):
+        return {}
+    bars = {}
+    for m in monitors:
+        if not m.get("dpmsStatus") or m.get("disabled") or not any(m.get("reserved", [])):
+            continue                                        # off, or the bar is hidden (it then reserves no space)
+        if any(spaces.get(m[k].get("id"), {}).get("hasfullscreen") for k in ("activeWorkspace", "specialWorkspace")):
+            continue                                        # a fullscreen window covers it
+        levels = layers.get(m["name"], {}).get("levels", {})
+        bar = next((l for level in levels.values() for l in level if l["namespace"] == "waybar"), None)
+        if not bar or bar["w"] < 200 or bar["h"] < 10:
+            continue
+        x, y, w, h = bar["x"], bar["y"], int(bar["w"] * PART), bar["h"]
+        if any(l["x"] < x + w and l["x"] + l["w"] > x and l["y"] < y + h and l["y"] + l["h"] > y
+               for n in ("2", "3") for l in levels.get(n, []) if l["namespace"] != "waybar"):
+            continue                                        # a menu or the privacy blur lies over it
+        bars[m["name"]] = f"{x},{y} {w}x{h}"
+    return bars
+
+
+def picture(area):
+    """The pixels of an area, as a list of (r, g, b)."""
+    raw = out("grim", "-g", area, "-t", "ppm", "-", binary=True)
+    parts = raw.split(maxsplit=4) if raw.startswith(b"P6") else []
+    if len(parts) < 4:
+        return []
+    size = int(parts[1]) * int(parts[2]) * 3
+    data = raw[-size:]
+    return list(zip(data[0::3], data[1::3], data[2::3]))
+
+
+def compare(a, b):
+    """True: the bar repainted. False: it stands still. None: can't tell."""
+    if not a or len(a) != len(b):
+        return None
+    solid, count = collections.Counter(a).most_common(1)[0]
+    if count < len(a) * 0.15:
+        return None                                         # no pill in the picture
+    changed = 0
+    for p, q in zip(a, b):
+        if p != q and (p == solid or q == solid):
+            changed += 1
+    return changed >= 4
+
+
+def moving(bars):
+    """{screen: True / False / None}, for bars that are visible before and after the pictures."""
+    first = {name: picture(area) for name, area in bars.items()}
+    time.sleep(GAP)
+    second = {name: picture(area) for name, area in bars.items()}
+    still_there = visible_bars()
+    return {name: compare(first[name], second[name]) if still_there.get(name) == bars[name] else None for name in bars}
+
+
+def start_bar():
+    out("hyprctl", "dispatch", 'hl.dsp.exec_cmd("waybar-start")')
+
+
+def recover(names, note=""):
+    """Reload the bar, or restart it if that is not enough. True if it repaints again."""
+    pids = bar_pids()
+    log(f"bar stopped repainting on {', '.join(names)} (waybar pid {pids}, load {os.getloadavg()[0]:.0f}{note}): reloading it")
+    for pid in pids:
+        os.kill(pid, signal.SIGUSR2)
+    time.sleep(6)
+    after = moving(visible_bars())
+    if bar_pids() and False not in after.values():
+        log(f"reloaded: {after}")
+        return True
+    log(f"reload did not help ({after}): restarting it")
+    for pid in bar_pids():
+        islands = [int(p) for p in out("pgrep", "-P", str(pid), "-f", "waybar-island").split()]
+        os.kill(pid, signal.SIGKILL)                        # a stuck bar may not act on a polite request
+        for island in islands:                              # with no music it would never notice the bar is gone
+            try:
+                os.kill(island, signal.SIGTERM)
+            except ProcessLookupError:
+                pass
+    time.sleep(1)
+    start_bar()
+    time.sleep(6)
+    after = moving(visible_bars())
+    log(f"restarted: waybar pid {bar_pids()}, {after}")
+    return bool(bar_pids()) and False not in after.values()
+
+
+def watch():
+    lock = open(Path(os.environ.get("XDG_RUNTIME_DIR", "/tmp")) / "waybar-watch.lock", "w")
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        sys.exit("waybar-watch is already running")
+    log("watching")
+    strikes = collections.Counter()
+    resting = {}                                            # screen: when to try it again
+    uncovered = {}                                          # screen: when its bar last came back into view
+    seen = set()
+    while True:
+        time.sleep(EVERY)
+        try:
+            bars = visible_bars()
+            uncovered.update((name, time.time()) for name in set(bars) - seen)
+            seen = set(bars)
+            state = moving(bars)
+            for name, alive in state.items():
+                if alive:
+                    resting.pop(name, None)
+            for name in list(strikes):
+                if state.get(name) is not False:
+                    del strikes[name]
+            strikes.update(name for name, alive in state.items() if alive is False)
+            stuck = [name for name, n in strikes.items() if n >= STRIKES and time.time() > resting.get(name, 0)]
+            if stuck:
+                strikes.clear()
+                ago = ", ".join(f"{n} in view for {time.time() - uncovered.get(n, 0):.0f} s" for n in stuck)
+                if not recover(stuck, ", " + ago):
+                    log(f"leaving {', '.join(stuck)} alone for {REST // 60} minutes, or until it repaints")
+                    resting.update((name, time.time() + REST) for name in stuck)
+                time.sleep(60)                              # never reload over and over
+        except Exception as error:                          # keep watching whatever happens
+            log(f"check failed: {error!r}")
+
+
+if __name__ == "__main__":
+    if sys.argv[1:] == ["check"]:
+        bars = visible_bars()
+        words = {True: "repainting", False: "STUCK", None: "can't tell"}
+        for name, alive in moving(bars).items():
+            print(f"{name}: {words[alive]}")
+        if not bars:
+            print("no bar is visible right now")
+    elif not sys.argv[1:]:
+        watch()
+    else:
+        print(__doc__)

@@ -1,0 +1,71 @@
+#!/usr/bin/env python3
+"""Full-screen overlay for one monitor that Hyprland blurs live (privacy screen).
+
+Usage: privacy-blur-layer X Y   (logical position of the monitor, from hyprctl)
+
+Creates a nearly transparent OVERLAY layer-shell surface with namespace
+"privacy-blur"; the Hyprland layerrule `blur` on that namespace blurs everything
+underneath (windows, video, waybar). Pointer input on that screen is swallowed
+while it is up. Started/stopped by ~/.local/bin/privacy-blur.
+"""
+import signal
+import sys
+
+import gi
+
+gi.require_version("Gtk", "3.0")
+gi.require_version("Gdk", "3.0")
+gi.require_version("GtkLayerShell", "0.1")
+from gi.repository import Gdk, Gtk, GtkLayerShell  # noqa: E402
+
+CSS = b"""
+window { background-color: rgba(10, 10, 16, 0.06); }
+"""
+
+
+def find_monitor(x, y):
+    display = Gdk.Display.get_default()
+    for i in range(display.get_n_monitors()):
+        m = display.get_monitor(i)
+        g = m.get_geometry()
+        if g.x == x and g.y == y:
+            return m
+    return None
+
+
+def main():
+    x, y = int(sys.argv[1]), int(sys.argv[2])
+    monitor = find_monitor(x, y)
+    if monitor is None:
+        sys.exit(f"no monitor at {x},{y}")
+
+    provider = Gtk.CssProvider()
+    provider.load_from_data(CSS)
+    Gtk.StyleContext.add_provider_for_screen(Gdk.Screen.get_default(), provider,
+                                             Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
+
+    win = Gtk.Window()
+    visual = win.get_screen().get_rgba_visual()
+    if visual:
+        win.set_visual(visual)
+
+    GtkLayerShell.init_for_window(win)
+    GtkLayerShell.set_namespace(win, "privacy-blur")
+    GtkLayerShell.set_layer(win, GtkLayerShell.Layer.OVERLAY)
+    GtkLayerShell.set_monitor(win, monitor)
+    for edge in (GtkLayerShell.Edge.TOP, GtkLayerShell.Edge.BOTTOM,
+                 GtkLayerShell.Edge.LEFT, GtkLayerShell.Edge.RIGHT):
+        GtkLayerShell.set_anchor(win, edge, True)
+    GtkLayerShell.set_exclusive_zone(win, -1)  # cover waybar too
+    GtkLayerShell.set_keyboard_mode(win, GtkLayerShell.KeyboardMode.NONE)  # keybinds keep working
+
+
+    win.connect("destroy", Gtk.main_quit)
+    signal.signal(signal.SIGTERM, lambda *_: Gtk.main_quit())
+    signal.signal(signal.SIGINT, lambda *_: Gtk.main_quit())
+    win.show_all()
+    Gtk.main()
+
+
+if __name__ == "__main__":
+    main()
