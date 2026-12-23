@@ -1262,8 +1262,6 @@ window#waybar #custom-privacy {
 /* The gap to the clock belongs to the clock's pill. A negative margin here drew outside the label, where it can be cut off. */
 window#waybar.top #pill.left2 { margin-right: 4px; }
 
-/* like heart for the current wallpaper (wall-like) */
-window#waybar #custom-walllike.liked { color: #f38ba8; }
 /* caffeine (replaces waybar's idle_inhibitor, see ~/.local/bin/caffeine) */
 window#waybar #custom-caffeine.activated { color: #a6e3a1; }
 
@@ -1311,3 +1309,5 @@ window#waybar.top label#custom-gamemode { font-size: 16px; min-width: 16px; padd
 window#waybar #custom-gamemode.safe { color: #a6e3a1; }
 window#waybar #custom-gamemode.on { color: #ffb454; }
 window#waybar #privacy { margin-right: 8px; }
+/* the window name and the music sit side by side */
+window#waybar.top #pill.center { margin-right: 4px; }

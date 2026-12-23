@@ -27,23 +27,6 @@
         "on-click": "game-mode click",
         "on-click-right": "game-mode menu"
     },
-    "custom/walllike": {
-        "exec": "wall-like",
-        "return-type": "json",
-        "interval": 15,
-        "signal": 11,
-        "tooltip": true,
-        "on-click": "wall-like toggle"
-    },
-    "custom/wallchange": {
-        "format": "󰆊 {0}",
-        "rotate": 0,
-        "tooltip-format": "󰆊 Random wallpaper",
-        "on-click": "wall-random",
-        "on-click-right": "wall-random",
-        "interval": 86400,
-        "tooltip": true
-    },
     "custom/privacy": {
         "exec": "privacy-dot",
         "return-type": "json",
@@ -119,9 +102,7 @@
     },
     "modules-right": [
         "group/pill#right1",
-        "group/pill#right2",
-        "group/pill#right3",
-        "group/pill#right4"
+        "group/pill#right2"
     ],
     "group/pill#right1": {
         "orientation": "inherit",
@@ -140,20 +121,7 @@
             "privacy",
             "tray",
             "custom/gamemode",
-            "battery"
-        ]
-    },
-    "group/pill#right3": {
-        "orientation": "inherit",
-        "modules": [
-            "custom/wallchange",
-            "custom/walllike"
-        ]
-    },
-    "group/pill#right4": {
-        "orientation": "inherit",
-        "modules": [
-            "custom/cliphist",
+            "battery",
             "custom/power"
         ]
     },
@@ -263,14 +231,6 @@
             "█"
         ]
     },
-    "custom/cliphist": {
-        "format": "{0} ",
-        "rotate": 0,
-        "tooltip-format": "󰅇 Clipboard history",
-        "on-click": "sleep 0.1 && ~/.config/hypr/scripts/clipboard",
-        "interval": 86400,
-        "tooltip": true
-    },
     "custom/cpuinfo": {
         "exec": "~/.config/waybar/scripts/cpuinfo",
         "return-type": "json",
@@ -356,7 +316,7 @@
             "(.*)Spotify Free": "Spotify 󰓇 ",
             "(.*)Spotify Premiun": "Spotify 󰓇 "
         },
-        "max-length": 50
+        "max-length": 28
     },
     "hyprland/workspaces": {
         "all-outputs": true,
@@ -386,7 +346,7 @@
     },
     "network": {
         "tooltip": true,
-        "format-wifi": "  <span foreground='#99ffdd'> {bandwidthDownBytes}</span> <span foreground='#ffcc66'> {bandwidthUpBytes}</span>",
+        "format-wifi": "<span foreground='#99ffdd'> {bandwidthDownBytes}</span> <span foreground='#ffcc66'> {bandwidthUpBytes}</span>",
         "rotate": 0,
         "format-ethernet": "󰈀 <span foreground='#99ffdd'> {bandwidthDownBytes}</span> <span foreground='#ffcc66'> {bandwidthUpBytes}</span>",
         "tooltip-format": "Network: <big><b>{essid}</b></big>\nSignal strength: <b>{signaldBm}dBm ({signalStrength}%)</b>\nFrequency: <b>{frequency}MHz</b>\nInterface: <b>{ifname}</b>\nIP: <b>{ipaddr}/{cidr}</b>\nGateway: <b>{gwaddr}</b>\nNetmask: <b>{netmask}</b>",
