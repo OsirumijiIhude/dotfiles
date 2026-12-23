@@ -1255,9 +1255,12 @@ tooltip {
 window#waybar #custom-privacy {
     background-color: @main-bg;
     border-radius: 10pt;
-    padding: 0 0.9em;
-    margin: 0.3em 0 0.3em -0.6em;
+    padding: 0 11px;
+    min-width: 10px;                    /* wide enough for full round corners */
+    margin: 0.3em 0;
 }
+/* The gap to the clock belongs to the clock's pill. A negative margin here drew outside the label, where it can be cut off. */
+window#waybar.top #pill.left2 { margin-right: 4px; }
 
 /* like heart for the current wallpaper (wall-like) */
 window#waybar #custom-walllike.liked { color: #f38ba8; }
@@ -1302,8 +1305,9 @@ window#waybar #custom-island-toggle { font-size: 12px; }
 window#waybar #custom-cpuicon, window#waybar #custom-gpuicon { font-size: 15px; padding-right: 0; }
 window#waybar #cpu, window#waybar #custom-gpuinfo { padding-left: 0.25em; }
 
-/* ---- network modes button beside the Wi-Fi icon (~/.local/bin/game-mode): plain when nothing is on,
-   green for safe mode, amber while a game mode is on ---- */
-window#waybar #custom-gamemode { font-size: 20px; padding: 0 0.25em; transition: color 0.3s ease; }
+/* ---- network modes button beside the Wi-Fi icon (~/.local/bin/game-mode): a plain globe when nothing is on, a green
+   shield for safe mode, an amber gamepad while a game mode is on. Sized and spaced to match the tray icons. ---- */
+window#waybar.top label#custom-gamemode { font-size: 16px; min-width: 16px; padding: 0; margin: 0 6px 0 3px; transition: color 0.3s ease; }
 window#waybar #custom-gamemode.safe { color: #a6e3a1; }
 window#waybar #custom-gamemode.on { color: #ffb454; }
+window#waybar #privacy { margin-right: 8px; }

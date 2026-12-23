@@ -185,14 +185,14 @@ menu() {
     esac
 }
 status() { # the bar runs this every 10 seconds, so it starts as few programs as it can
-    local last='' text=󰛳 class=off tip="Game mode is off" day counts=/dev/null
+    local last='' text=󰖟 class=off tip="Game mode is off" day counts=/dev/null
     look; [ -e "$state" ] && last=$(< "$state")
     if [ -z "$mode" ] && [ -n "$last" ]; then      # it ended without a click: the 3 hour limit, or a fault
         echo > "$state"; say "Game mode ended" "Everything can use the internet again."
     fi
-    [ -z "$mode" ] || { text=󰢋 class=on; tip="Game mode: $(label "$mode")"$'\n'"Everything else is blocked. Click to turn off."; }
+    [ -z "$mode" ] || { text=󰊗 class=on; tip="Game mode: $(label "$mode")"$'\n'"Everything else is blocked. Click to turn off."; }
     if [ "$safe_is" = active ]; then
-        [ -n "$mode" ] || text=󰒄; class+=" safe"
+        [ -n "$mode" ] || text=󰕥; class+=" safe"
         [ ! -r "$stats" ] || counts=$stats
         if [ -z "$mode" ] && [ -z "$(find "$safe/lists/.fetched" -mtime -7 2>/dev/null)" ] && [ -z "$(find "$safe/lists/.tried" -mmin -360 2>/dev/null)" ]; then
             setsid -f "$0" refresh >/dev/null 2>&1      # lists are over a week old
