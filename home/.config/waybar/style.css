@@ -1301,3 +1301,9 @@ window#waybar #custom-island-toggle { font-size: 12px; }
 /* ---- compute pill: bigger icons as their own labels, at a whole pixel size so they stay sharp (9 Dec 2026) ---- */
 window#waybar #custom-cpuicon, window#waybar #custom-gpuicon { font-size: 15px; padding-right: 0; }
 window#waybar #cpu, window#waybar #custom-gpuinfo { padding-left: 0.25em; }
+
+/* ---- network modes button beside the Wi-Fi icon (~/.local/bin/game-mode): plain when nothing is on,
+   green for safe mode, amber while a game mode is on ---- */
+window#waybar #custom-gamemode { font-size: 20px; padding: 0 0.25em; transition: color 0.3s ease; }
+window#waybar #custom-gamemode.safe { color: #a6e3a1; }
+window#waybar #custom-gamemode.on { color: #ffb454; }

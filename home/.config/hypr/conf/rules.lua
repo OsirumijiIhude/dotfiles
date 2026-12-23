@@ -28,7 +28,7 @@ rule("float-about-firefox", { title = "^(About Mozilla Firefox)$" }, { float = t
 rule("float-monitors", { initial_title = "^(top|btop|htop)$" }, { float = true })
 
 -- Own tools
-rule("privacy-report", { class = "^(privacy-report)$" }, { float = true, center = true, size = { 1000, 720 } })
+rule("privacy-report", { class = "^(privacy-report|game-mode-stats)$" }, { float = true, center = true, size = { 1000, 720 } })
 
 -- Opacity: Chrome stays solid when focused; Dolphin is always solid.
 rule("opacity-chrome",  { class = "^(google-chrome)$" },      { opacity = "1.0 override 0.75 override 1" })

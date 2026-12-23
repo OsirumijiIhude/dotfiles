@@ -1,0 +1,27 @@
+# Safe mode: blocks ads, adult and scam sites for the whole laptop. Switched from the bar's gamepad menu.
+# Enabled at boot, but it only starts while the switch file below exists.
+[Unit]
+Description=Safe mode DNS filter
+ConditionPathExists=@HOME@/.local/share/game-mode/safe/on
+RequiresMountsFor=@HOME@
+StartLimitIntervalSec=120
+StartLimitBurst=4
+
+[Service]
+Type=exec
+User=dnsmasq
+RuntimeDirectory=safe-mode
+StateDirectory=safe-mode
+ExecStartPre=+/usr/local/lib/game-mode/safe build
+ExecStart=/usr/local/lib/game-mode/safe serve
+ExecStartPost=+/usr/local/lib/game-mode/safe hook
+ExecStop=+/usr/local/lib/game-mode/safe clear
+# Runs however the service ends, so a crash gives normal lookups back.
+ExecStopPost=+/usr/local/lib/game-mode/safe clear
+Restart=on-failure
+RestartSec=3
+TimeoutStartSec=60
+TimeoutStopSec=8
+
+[Install]
+WantedBy=multi-user.target

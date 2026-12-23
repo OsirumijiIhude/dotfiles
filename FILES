@@ -41,6 +41,27 @@
 .local/bin/waybar-watch
 .local/bin/waybar-island
 
+# Network modes: the button beside the Wi-Fi icon (see README; the system half needs its own install)
+.local/bin/game-mode
+.local/share/game-mode/install.sh
+.local/share/game-mode/src/net
+.local/share/game-mode/src/safe
+.local/share/game-mode/src/stats.py
+.local/share/game-mode/src/game-mode@.service
+.local/share/game-mode/src/safe-mode.service
+.local/share/game-mode/src/49-game-mode.rules
+.local/share/game-mode/src/etc/agents.conf
+.local/share/game-mode/src/etc/chesscom.conf
+.local/share/game-mode/src/etc/lichess.conf
+.local/share/game-mode/src/etc/focus.conf
+.local/share/game-mode/icons/chesscom.png
+.local/share/game-mode/icons/lichess.png
+.local/share/game-mode/icons/focus.svg
+.local/share/game-mode/icons/shield-on.svg
+.local/share/game-mode/icons/shield-off.svg
+.local/share/game-mode/icons/unblock.svg
+.local/share/game-mode/icons/stats.svg
+
 # Launcher
 .config/rofi/config.rasi
 

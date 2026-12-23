@@ -1,0 +1,230 @@
+#!/usr/bin/env bash
+# The bar's network button, next to the Wi-Fi icon.
+# Game mode gives one chess site, or one app, the internet to itself. Safe mode blocks ads, adult and scam sites everywhere.
+#   game-mode                 waybar status (JSON)
+#   game-mode click           game mode off if it is on, otherwise the menu
+#   game-mode menu            the menu
+#   game-mode chesscom|lichess
+#   game-mode focus [PID]     only the app that owns this window (default: the active window)
+#   game-mode off             everything may use the internet again
+#   game-mode safe on|off|toggle
+#   game-mode allow SITE      never block this site (undo: edit ~/.local/share/game-mode/safe/allow.txt)
+#   game-mode stats           what safe mode has blocked
+#   game-mode refresh         fetch new block lists now (happens by itself once a week)
+# The system half runs as game-mode@.service and safe-mode.service; source and installer: ~/.local/share/game-mode
+home=$HOME/.local/share/game-mode
+icons=$home/icons
+state=${XDG_RUNTIME_DIR:-/run/user/$UID}/game-mode
+slice=/sys/fs/cgroup/user.slice/user-$UID.slice/user@$UID.service/gamemode.slice
+modes=(chesscom lichess focus)
+
+say() { notify-send -a "Game mode" -h string:x-canonical-private-synchronous:game-mode "$@"; }
+refresh() { pkill -RTMIN+13 -x waybar; }
+label() { case "$1" in chesscom) echo Chess.com ;; lichess) echo Lichess ;; focus) echo "Focus: $(cat "$state.app" 2>/dev/null || echo one app)" ;; esac; }
+look() { # sets $mode (the game mode that is on, or empty) and $safe_is (safe mode's state), with one call to systemd
+    local k v id='' st=''
+    mode='' safe_is=inactive
+    while IFS='=' read -r k v; do
+        case $k in Id) id=${v%.service} ;; ActiveState) st=$v ;; esac
+        [ -n "$id" ] && [ -n "$st" ] || continue
+        case $id:$st in
+            safe-mode:*) safe_is=$st ;;
+            *:inactive|*:failed) ;;
+            *) mode=${id#game-mode@} ;;
+        esac
+        id='' st=''
+    done < <(systemctl show -p Id -p ActiveState "${modes[@]/#/game-mode@}" safe-mode)
+}
+active() { look; echo "$mode"; }
+
+# Put processes in a group of their own under the given slice (no root needed).
+group() { # slice pid...
+    local s=$1; shift; [ $# -gt 0 ] || return 0
+    busctl --user --quiet call org.freedesktop.systemd1 /org/freedesktop/systemd1 org.freedesktop.systemd1.Manager \
+        StartTransientUnit 'ssa(sv)a(sa(sv))' "gamemode-$$-$RANDOM.scope" fail 2 PIDs au $# "$@" Slice s "$s" 0
+}
+release() { # apps picked earlier go back to the ordinary slice, so the next focus does not include them
+    local p; mapfile -t p < <(find "$slice" -name cgroup.procs -exec cat {} + 2>/dev/null)
+    group app.slice "${p[@]}"
+    for _ in {1..20}; do [ -z "$(find "$slice" -name cgroup.procs -exec cat {} + 2>/dev/null)" ] && return; sleep 0.05; done
+}
+family() { # a window's process and everything it started; for a game launched by Steam and the like, the launcher too
+    ps -eo pid=,ppid=,comm= | awk -v p="$1" '
+        { par[$1] = $2; name[$1] = $3; pid[NR] = $1 }
+        END {
+            top = p
+            for (q = p; q > 1; q = par[q]) if (name[q] ~ /^(steam|lutris|heroic|wineserver)$/) top = q
+            for (i = 1; i <= NR; i++) for (q = pid[i]; q > 1; q = par[q]) if (q == top) { print pid[i]; break }
+        }' | while read -r q; do       # jobs started with their own memory or CPU caps stay where those caps are
+            grep -qE '/run-[^/]*\.scope' "/proc/$q/cgroup" 2>/dev/null || echo "$q"
+        done
+}
+
+off() {
+    local was; was=$(active)
+    echo > "$state"      # first, so the bar's own check cannot take this for a fault
+    [ -z "$was" ] || systemctl --no-ask-password stop "${modes[@]/#/game-mode@}" 2>/dev/null
+    release; rm -f "$state.app"; refresh
+    if [ -n "$(active)" ]; then say -u critical "Game mode is still on" "Run: sudo systemctl stop 'game-mode@*'"; return 1; fi
+    [ -z "$was" ] || [ "${1:-}" = quiet ] || say "Game mode off" "Everything can use the internet again."
+}
+on() { # mode
+    local m=$1 name err
+    if [ ! -e /etc/systemd/system/game-mode@.service ]; then
+        say -u critical "Game mode is not installed yet" "Run once: sudo bash ~/.local/share/game-mode/install.sh"; return 1
+    fi
+    name=$(label "$m")
+    if err=$(systemctl --no-ask-password start "game-mode@$m.service" 2>&1); then
+        echo "$m" > "$state"; refresh
+        case "$m" in
+            focus) say "Game mode on: ${name#Focus: }" "Only this app can use the internet. Click the network icon to stop." ;;
+            *) say "Game mode on: $name" "Everything else is blocked. Reload the page if it was already open." ;;
+        esac
+    else
+        echo > "$state"; release; refresh
+        say -u critical "Game mode could not start" "Your normal internet is back. $name may be unreachable right now."
+        echo "$err" >&2; return 1
+    fi
+}
+focus() { # [pid]
+    local pid=$1 name pids
+    [ -n "$pid" ] || pid=$(hyprctl activewindow -j | jq -r '.pid // empty')
+    [ -n "$pid" ] && [ -d "/proc/$pid" ] || { say "Focus mode" "No app is open to focus on."; return 1; }
+    name=$(hyprctl clients -j | jq -r --argjson p "$pid" 'first(.[] | select(.pid == $p) | .class) // empty')
+    off quiet || return 1
+    mapfile -t pids < <(family "$pid")
+    group gamemode.slice "${pids[@]}" || { say -u critical "Focus mode" "That app could not be isolated. Nothing was changed."; return 1; }
+    for _ in {1..20}; do grep -qx "$pid" "$slice"/*/cgroup.procs 2>/dev/null && break; sleep 0.05; done
+    echo "${name:-$(cat "/proc/$pid/comm")}" > "$state.app"
+    on focus
+}
+
+safe=$home/safe
+stats=/var/lib/safe-mode/stats.json
+lists=(ads:multi adult:nsfw fake:fake threats:tif.mini piracy:anti.piracy)     # file:HaGeZi list (piracy is a list of sites to leave open)
+
+safe_active() { systemctl is-active --quiet safe-mode.service; }
+today() { jq -r --arg d "$(date +%F)" '.days[$d] // {} | "\(.ads // 0) \(.adult // 0) \(.scam // 0)"' "$stats" 2>/dev/null || echo 0 0 0; }
+fetch() { # new copies of the lists; a short or broken download never replaces a good one
+    local l f n old got=0
+    mkdir -p "$safe/lists"; exec 9> "$safe/lists/.lock"; flock -n 9 || return 1
+    touch "$safe/lists/.tried"
+    for l in "${lists[@]}"; do
+        f=$safe/lists/${l%%:*}.txt
+        curl -fsSL --compressed --limit-rate 400k --speed-limit 500 --speed-time 60 --retry 3 -o "$f.new" \
+            "https://raw.githubusercontent.com/hagezi/dns-blocklists/main/wildcard/${l#*:}-onlydomains.txt" || { rm -f "$f.new"; continue; }
+        n=$(grep -cE '^[a-z0-9_.-]+\.[a-z0-9-]+$' "$f.new"); old=$(grep -c . "$f" 2>/dev/null)
+        if [ "$n" -ge 1000 ] && [ "$n" -ge $((${old:-0} / 2)) ]; then mv "$f.new" "$f"; got=$((got + 1)); else rm -f "$f.new"; fi
+    done
+    exec 9>&-
+    [ "$got" = "${#lists[@]}" ] && touch "$safe/lists/.fetched"
+    [ "$got" -gt 0 ]
+}
+safe_restart() { systemctl --no-ask-password stop safe-mode.service && systemctl --no-ask-password start safe-mode.service; }
+safe_off() {
+    rm -f "$safe/on"; systemctl --no-ask-password stop safe-mode.service 2>/dev/null; refresh
+    if safe_active; then say -u critical "Safe mode is still on" "Run: sudo systemctl stop safe-mode"; return 1; fi
+    say "Safe mode off" "Nothing is filtered now. Reload a page that was blocked."
+}
+safe_on() {
+    if [ ! -e /etc/systemd/system/safe-mode.service ]; then
+        say -u critical "Safe mode is not installed yet" "Run once: sudo bash ~/.local/share/game-mode/install.sh"; return 1
+    fi
+    [ -s "$safe/lists/ads.txt" ] || { say "Safe mode" "Fetching the block lists first (about 4 MB)."; fetch; }
+    say "Safe mode" "Switching on…"
+    touch "$safe/on"
+    if systemctl --no-ask-password start safe-mode.service && safe_active; then
+        refresh; say "Safe mode on" "Ads, adult and scam sites are blocked in every app. A site not opening? Use Unblock a site in this menu."
+    else
+        rm -f "$safe/on"; refresh; say -u critical "Safe mode could not start" "Nothing is filtered. Details: journalctl -u safe-mode"; return 1
+    fi
+}
+allow() { # site or link
+    local h; h=$(sed -E 's#^[a-zA-Z]+://##; s#[/:?].*##; s/^www\.//' <<< "${1,,}" | tr -d '[:space:]')
+    [[ $h =~ ^([a-z0-9_-]+\.)+[a-z][a-z0-9-]+$ ]] || { say "Unblock a site" "That is not a site name: $1"; return 1; }
+    grep -qxF "$h" "$safe/allow.txt" 2>/dev/null || echo "$h" >> "$safe/allow.txt"
+    if safe_active; then safe_restart || { say -u critical "Safe mode stopped" "It could not restart after the change. Nothing is filtered."; refresh; return 1; }; fi
+    say "$h is unblocked" "Reload the page in a few seconds."
+}
+allow_menu() {
+    local h; h=$(jq -r '.recent[]' "$stats" 2>/dev/null | rofi -dmenu -i "${mouse[@]}" -p "Unblock" \
+        -theme-str "$place"' listview { lines: 10; dynamic: true; } entry { placeholder: "Pick one or type a site"; }') || return 0
+    [ -z "$h" ] || allow "$h"
+}
+
+place='window { location: northeast; anchor: northeast; x-offset: -30px; y-offset: 44px; width: 360px; }'
+mouse=(-hover-select -me-select-entry '' -me-accept-entry MousePrimary)      # one click chooses
+pick() { # rows on stdin, prints the chosen row number
+    rofi -dmenu -i "${mouse[@]}" -format i -show-icons -p "$1" -theme-str "$place"'
+        listview { lines: 6; dynamic: true; } inputbar { children: [ prompt ]; } element-icon { size: 1.8em; }'
+}
+menu() {
+    local n rows on=off a p c
+    if safe_active; then on=on; read -r a p c < <(today); fi
+    n=$({
+        printf '%s\0icon\x1f%s\n' "Chess.com" "$icons/chesscom.png" "Lichess" "$icons/lichess.png" "Focus on one app" "$icons/focus.svg"
+        if [ $on = on ]; then
+            printf '%s\0icon\x1f%s\n' "Safe mode is on: turn off" "$icons/shield-on.svg" "Unblock a site" "$icons/unblock.svg" "Stats: $((a + p + c)) blocked today" "$icons/stats.svg"
+        else
+            printf '%s\0icon\x1f%s\n' "Safe mode is off: turn on" "$icons/shield-off.svg"
+            [ ! -s "$stats" ] || printf '%s\0icon\x1f%s\n' "Safe mode stats" "$icons/stats.svg"
+        fi; } | pick "Game mode") || return 0
+    [ $on = off ] && [ "$n" = 4 ] && n=5
+    case "$n" in
+        3) if [ $on = on ]; then safe_off; else safe_on; fi ;;
+        4) allow_menu ;;
+        5) setsid -f kitty --class game-mode-stats --title "Safe mode stats" -e "$0" stats >/dev/null 2>&1 ;;
+        0) off quiet && on chesscom ;;
+        1) off quiet && on lichess ;;
+        2)  # open apps, the one in use first
+            rows=$(hyprctl clients -j | jq -c '[sort_by(.focusHistoryID)[] | select(.mapped and .pid > 0)] | unique_by(.pid) | sort_by(.focusHistoryID)')
+            [ "$rows" != "[]" ] || { say "Focus mode" "Open the app first, then pick it here."; return 0; }
+            n=$(jq -r '.[] | [.class, (.title | gsub("[\\n\\t]"; " ") | .[0:40])] | @tsv' <<< "$rows" |
+                while IFS=$'\t' read -r c t; do printf '%s  %s\0icon\x1f%s\n' "$c" "$t" "$c"; done | pick "Only allow") || return 0
+            [ "$n" -ge 0 ] 2>/dev/null && focus "$(jq -r ".[$n].pid" <<< "$rows")" ;;
+    esac
+}
+status() { # the bar runs this every 10 seconds, so it starts as few programs as it can
+    local last='' text=󰛳 class=off tip="Game mode is off" day counts=/dev/null
+    look; [ -e "$state" ] && last=$(< "$state")
+    if [ -z "$mode" ] && [ -n "$last" ]; then      # it ended without a click: the 3 hour limit, or a fault
+        echo > "$state"; say "Game mode ended" "Everything can use the internet again."
+    fi
+    [ -z "$mode" ] || { text=󰢋 class=on; tip="Game mode: $(label "$mode")"$'\n'"Everything else is blocked. Click to turn off."; }
+    if [ "$safe_is" = active ]; then
+        [ -n "$mode" ] || text=󰒄; class+=" safe"
+        [ ! -r "$stats" ] || counts=$stats
+        if [ -z "$mode" ] && [ -z "$(find "$safe/lists/.fetched" -mtime -7 2>/dev/null)" ] && [ -z "$(find "$safe/lists/.tried" -mmin -360 2>/dev/null)" ]; then
+            setsid -f "$0" refresh >/dev/null 2>&1      # lists are over a week old
+        fi
+    elif [ -e "$safe/on" ] && [ -e /etc/systemd/system/safe-mode.service ]; then
+        tip+=$'\n'"Safe mode is $([ "$safe_is" = activating ] && echo "starting" || echo "switched on but not running. Details: journalctl -u safe-mode")"
+    else
+        tip+=$'\n'"Safe mode is off"
+    fi
+    printf -v day '%(%F)T' -1
+    jq -nc --arg t "$text" --arg c "$class" --arg tip "$tip" --arg d "$day" --slurpfile s "$counts" '
+        ($s[0].days[$d] // {ads: 0, adult: 0, scam: 0}) as $n | ($c | split(" ")) as $c
+        | {text: $t, class: $c, tooltip: ($tip + if ($c | index("safe")) then
+            "\nSafe mode is on. Blocked today: \($n.ads) ads and trackers, \($n.adult) adult, \($n.scam) scam" else "" end | @html)}'
+}
+
+case "${1:-}" in
+    "") status ;;
+    click) if [ -n "$(active)" ]; then off; else menu; fi ;;
+    menu) menu ;;
+    chesscom|lichess) off quiet && on "$1" ;;
+    focus) focus "${2:-}" ;;
+    off) off ;;
+    safe)
+        case "${2:-toggle}" in
+            on) safe_on ;;
+            off) safe_off ;;
+            toggle) if safe_active; then safe_off; else safe_on; fi ;;
+            *) echo "game-mode safe on|off|toggle"; exit 2 ;;
+        esac ;;
+    allow) allow "${2:-}" ;;
+    stats) exec python3 "$home/src/stats.py" ;;
+    refresh) fetch && if safe_active; then safe_restart; refresh; fi ;;
+    *) sed -n '2,15s/^# \{0,1\}//p' "$0"; exit 2 ;;
+esac

@@ -17,6 +17,16 @@
         "tooltip": true,
         "on-click": "caffeine toggle"
     },
+    "custom/gamemode": {
+        "exec": "game-mode",
+        "return-type": "json",
+        "interval": 10,
+        "signal": 13,
+        "escape": false,
+        "tooltip": true,
+        "on-click": "game-mode click",
+        "on-click-right": "game-mode menu"
+    },
     "custom/walllike": {
         "exec": "wall-like",
         "return-type": "json",
@@ -129,6 +139,7 @@
         "modules": [
             "privacy",
             "tray",
+            "custom/gamemode",
             "battery"
         ]
     },

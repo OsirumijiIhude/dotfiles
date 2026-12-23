@@ -1,0 +1,18 @@
+# Started and stopped by the bar's game mode toggle. Never enabled, so a reboot always clears it.
+[Unit]
+Description=Game mode network lock (%i)
+AssertPathExists=/etc/game-mode/%i.conf
+CollectMode=inactive-or-failed
+
+[Service]
+Type=exec
+RuntimeDirectory=game-mode
+ExecStartPre=/usr/local/lib/game-mode/net prepare %i
+ExecStart=/usr/local/lib/game-mode/net serve %i
+ExecStartPost=/usr/local/lib/game-mode/net check %i
+# Runs however the service ends: switched off, crashed, killed, timed out or failed to start.
+ExecStopPost=/usr/local/lib/game-mode/net clear
+RuntimeMaxSec=3h
+TimeoutStartSec=30
+TimeoutStopSec=5
+Restart=no

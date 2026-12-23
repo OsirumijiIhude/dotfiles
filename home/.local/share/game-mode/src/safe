@@ -1,0 +1,185 @@
+#!/usr/bin/python3 -I
+"""Safe mode, the system half: a DNS filter for ads, adult and scam sites. Run only by safe-mode.service.
+
+  build    turn the downloaded lists into the filter (root; the lists are treated as untrusted text)
+  serve    run the filter, count what it blocks, and quit if it ever stops answering (user: dnsmasq)
+  hook     once the filter answers, send this laptop's DNS lookups through it (root)
+  clear    stop sending them (root; systemd runs this however the service ends)
+
+The only change to the system is one nftables table, so deleting it restores normal lookups.
+Counts are kept by day. Names are kept only for blocked ads and scams: never for sites you open, nor for adult ones.
+"""
+import glob, json, os, pwd, re, signal, socket, sqlite3, struct, subprocess, sys, threading, time
+
+TABLE, PORT, CANARY = "safemode", 5397, "use-application-dns.net"   # blocking this name also keeps Firefox on system DNS
+HOME = pwd.getpwnam("@USER@").pw_dir
+SRC = f"{HOME}/.local/share/game-mode/safe"
+ETC, CACHE, STATE, RESOLV = "/etc/game-mode", "/var/cache/safe-mode", "/var/lib/safe-mode", "/etc/resolv.conf"
+LISTS = (("adult", "adult"), ("fake", "scam"), ("threats", "scam"), ("ads", "ads"))    # file, kind; the first match names it
+HOST = re.compile(r"^(?=.{1,253}$)(?:[a-z0-9_](?:[a-z0-9_-]*[a-z0-9_])?\.)+[a-z][a-z0-9-]*[a-z0-9]$", re.M)      # one name to a line
+
+
+def names(path):
+    try:
+        with open(path, encoding="ascii", errors="replace") as f:
+            return HOST.findall(f.read().lower())
+    except OSError:
+        return []
+
+
+def parents(name):
+    p = name.split(".")
+    return [".".join(p[i:]) for i in range(len(p) - 1)]
+
+
+def build():
+    inputs = sorted([__file__, f"{SRC}/allow.txt", *glob.glob(f"{SRC}/lists/*.txt"), *glob.glob(f"{ETC}/*.conf")])
+    now = json.dumps([(f, s.st_mtime_ns, s.st_size) for f in inputs if os.path.exists(f) for s in [os.stat(f)]])
+    done = f"{CACHE}/built-from.json"
+    if os.path.exists(done) and open(done).read() == now:
+        print("the lists have not changed since the last start"); return
+    os.makedirs(CACHE, mode=0o755, exist_ok=True)             # root's, so the filter's own account cannot tamper with it
+    if os.path.exists(done): os.remove(done)                  # written last: a build cut short is done again
+    keep = set(names(f"{SRC}/allow.txt"))
+    for f in glob.glob(f"{ETC}/*.conf"):                      # the coding agents' and chess sites' own names are never blocked
+        keep |= {l.split("=")[1].split("#")[0].strip() for l in open(f) if l.startswith("domain")}
+    above = {p for k in keep for p in parents(k)}
+    pirate = set(names(f"{SRC}/lists/piracy.txt"))            # owner's choice: these stay open unless listed as malicious or adult
+    below = tuple(f".{k}" for k in keep)
+    kinds = {}
+    for file, kind in LISTS:
+        for n in names(f"{SRC}/lists/{file}.txt"):
+            if kind == "ads" and n in pirate:
+                continue
+            if n not in kinds and n not in above and not n.endswith(below):
+                kinds[n] = kind
+    if len(kinds) < 1000:
+        sys.exit("the block lists are missing or empty")
+    db = f"{CACHE}/kinds.db"
+    for f in (db, db + ".new"):
+        if os.path.exists(f): os.remove(f)
+    c = sqlite3.connect(db + ".new"); c.execute("pragma journal_mode=off")
+    c.execute("create table k(name text primary key, kind text) without rowid")
+    c.executemany("insert into k values(?,?)", sorted(kinds.items())); c.commit(); c.close(); os.rename(db + ".new", db)
+    with open(f"{CACHE}/filter.conf", "w") as f:              # also used by game mode's Focus
+        f.write(f"local=/{CANARY}/\n" + "".join(f"local=/{n}/\n" for n in kinds))
+    with open(f"{CACHE}/dnsmasq.conf", "w") as f:
+        f.write("\n".join([f"port={PORT}", "listen-address=127.0.0.1", "bind-interfaces", "no-hosts", "cache-size=5000", "no-negcache",
+                           "log-queries", "log-facility=-", "pid-file=", f"resolv-file={RESOLV}", f"conf-file={CACHE}/filter.conf", ""]))
+    with open(done, "w") as f: f.write(now)
+    print(f"{len(kinds)} names blocked, {len(keep)} always allowed")
+
+
+def answers():
+    """Does the filter answer, and does it block what it should?"""
+    q = struct.pack(">6H", 9, 0x100, 1, 0, 0, 0) + b"".join(bytes([len(p)]) + p.encode() for p in CANARY.split(".")) + b"\0\0\1\0\1"
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+        s.settimeout(2)
+        try:
+            s.sendto(q, ("127.0.0.1", PORT)); return s.recv(512)[3] & 15 == 3
+        except OSError:
+            return False
+
+
+class Stats:
+    def __init__(self):
+        self.file, self.lock, self.new = f"{STATE}/stats.json", threading.Lock(), False
+        try:
+            self.d = json.load(open(self.file))
+        except (OSError, ValueError):
+            self.d = {"since": time.strftime("%Y-%m-%d"), "days": {}, "top": {}, "recent": []}
+        self.db = sqlite3.connect(f"file:{CACHE}/kinds.db?mode=ro", uri=True, check_same_thread=False)
+
+    def count(self, name, blocked):
+        kind = None
+        if blocked:
+            for p in parents(name):
+                row = self.db.execute("select kind from k where name=?", (p,)).fetchone()
+                if row: kind = row[0]; break
+        with self.lock:
+            self.new = True
+            day = self.d["days"].setdefault(time.strftime("%Y-%m-%d"), {"lookups": 0, "ads": 0, "adult": 0, "scam": 0})
+            day["lookups"] += 1
+            if kind:
+                day[kind] += 1
+                if kind != "adult":
+                    t = self.d["top"].setdefault(name, [kind, 0]); t[1] += 1
+                    self.d["recent"] = [name] + [n for n in self.d["recent"] if n != name][:29]
+
+    def save(self):
+        with self.lock:
+            if not self.new: return
+            self.new = False
+            for old in sorted(self.d["days"])[:-90]: del self.d["days"][old]
+            if len(self.d["top"]) > 2000:
+                self.d["top"] = dict(sorted(self.d["top"].items(), key=lambda t: -t[1][1])[:1000])
+            text = json.dumps(self.d)
+        with open(self.file + ".new", "w") as f: f.write(text)
+        os.rename(self.file + ".new", self.file)
+
+
+def serve():
+    stats = Stats()
+    child = subprocess.Popen(["/usr/bin/dnsmasq", "-k", f"--conf-file={CACHE}/dnsmasq.conf"], stderr=subprocess.PIPE, text=True, errors="replace")
+    done = threading.Event()
+    signal.signal(signal.SIGTERM, lambda *_: done.set())
+
+    def read():
+        last = None
+        for line in child.stderr:
+            m = re.search(r": (query\[(\w+)\]|config) (\S+) (?:from|is) (\S+)", line)
+            if m and m[2]:                                    # one lookup asks for several record types: count the first kind only
+                if last: stats.count(last, False)
+                last = m[3].lower() if m[2] == "A" and m[3] != CANARY else None
+            elif m and m[4] == "NXDOMAIN" and last == m[3].lower():
+                stats.count(last, True); last = None
+            elif not re.search(r": (forwarded|reply|cached|config|query|validation|dnssec)", line):
+                print(line.rstrip(), flush=True)
+        done.set()
+    threading.Thread(target=read, daemon=True).start()
+    missed = turn = 0; started = time.monotonic()
+    while not done.wait(10):
+        turn += 1
+        if turn % 3 == 0: stats.save()                        # at most twice a minute, and only if something was counted
+        missed = 0 if answers() else missed + 1
+        if missed >= 3 and time.monotonic() - started > 45:
+            print("the filter stopped answering; giving normal lookups back"); break
+    failed = child.poll() is not None or missed >= 3
+    child.terminate(); stats.save()
+    sys.exit(1 if failed else 0)
+
+
+RULES = f"""
+table inet {TABLE}
+delete table inet {TABLE}
+table inet {TABLE} {{
+    chain names {{
+        type nat hook output priority -90; policy accept;
+        meta skuid UID return
+        ip daddr 127.0.0.0/8 return
+        meta nfproto ipv4 udp dport 53 redirect to :{PORT}
+        meta nfproto ipv4 tcp dport 53 redirect to :{PORT}
+    }}
+}}
+"""
+
+
+def hook():
+    for _ in range(80):
+        if answers():
+            subprocess.run(["/usr/bin/nft", "-f", "-"], input=RULES.replace("UID", str(pwd.getpwnam("dnsmasq").pw_uid)), text=True, check=True)
+            return
+        time.sleep(0.25)
+    sys.exit("the filter never answered, so lookups were left alone")
+
+
+def clear():
+    subprocess.run(["/usr/bin/nft", "delete", "table", "inet", TABLE], stderr=subprocess.DEVNULL)
+    if subprocess.run(["/usr/bin/nft", "list", "table", "inet", TABLE], capture_output=True).returncode == 0:
+        sys.exit("the redirect is still loaded")
+
+
+if __name__ == "__main__":
+    verbs = {"build": build, "serve": serve, "hook": hook, "clear": clear,
+             "rules": lambda: print(RULES.replace("UID", str(pwd.getpwnam("dnsmasq").pw_uid)))}
+    verbs[sys.argv[1]]()
