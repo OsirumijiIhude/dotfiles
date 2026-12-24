@@ -60,10 +60,22 @@ family() { # a window's process and everything it started; for a game launched b
         done
 }
 
+unlock() { # One service per call: systemd asks about several at once as a group, which the password-free rule does not cover (24 Dec 2026).
+    local m try err
+    for try in 1 2; do
+        for m in "${modes[@]}"; do
+            err=$(systemctl --no-ask-password stop "game-mode@$m.service" 2>&1) || logger -t game-mode "stop $m, try $try: $err"
+        done
+        m=$(active); [ -n "$m" ] || return 0
+        sleep 0.5
+    done
+    say -u critical "Game mode needs your password to stop" "A password window is opening."
+    err=$(timeout 90 systemctl stop "game-mode@$m.service" 2>&1) || logger -t game-mode "stop $m with a password: $err"
+}
 off() {
     local was; was=$(active)
     echo > "$state"      # first, so the bar's own check cannot take this for a fault
-    [ -z "$was" ] || systemctl --no-ask-password stop "${modes[@]/#/game-mode@}" 2>/dev/null
+    [ -z "$was" ] || unlock
     release; rm -f "$state.app"; refresh
     if [ -n "$(active)" ]; then say -u critical "Game mode is still on" "Run: sudo systemctl stop 'game-mode@*'"; return 1; fi
     [ -z "$was" ] || [ "${1:-}" = quiet ] || say "Game mode off" "Everything can use the internet again."
@@ -122,7 +134,7 @@ fetch() { # new copies of the lists; a short or broken download never replaces a
 }
 safe_restart() { systemctl --no-ask-password stop safe-mode.service && systemctl --no-ask-password start safe-mode.service; }
 safe_off() {
-    rm -f "$safe/on"; systemctl --no-ask-password stop safe-mode.service 2>/dev/null; refresh
+    rm -f "$safe/on"; systemctl --no-ask-password stop safe-mode.service 2>&1 | logger -t game-mode; refresh
     if safe_active; then say -u critical "Safe mode is still on" "Run: sudo systemctl stop safe-mode"; return 1; fi
     say "Safe mode off" "Nothing is filtered now. Reload a page that was blocked."
 }
@@ -187,7 +199,7 @@ menu() {
 status() { # the bar runs this every 10 seconds, so it starts as few programs as it can
     local last='' text=󰖟 class=off tip="Game mode is off" day counts=/dev/null
     look; [ -e "$state" ] && last=$(< "$state")
-    if [ -z "$mode" ] && [ -n "$last" ]; then      # it ended without a click: the 3 hour limit, or a fault
+    if [ -z "$mode" ] && [ -n "$last" ]; then      # it ended without a click: a fault, or stopped by hand
         echo > "$state"; say "Game mode ended" "Everything can use the internet again."
     fi
     [ -z "$mode" ] || { text=󰊗 class=on; tip="Game mode: $(label "$mode")"$'\n'"Everything else is blocked. Click to turn off."; }

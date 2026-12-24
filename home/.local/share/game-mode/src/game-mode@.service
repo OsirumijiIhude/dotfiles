@@ -12,7 +12,6 @@ ExecStart=/usr/local/lib/game-mode/net serve %i
 ExecStartPost=/usr/local/lib/game-mode/net check %i
 # Runs however the service ends: switched off, crashed, killed, timed out or failed to start.
 ExecStopPost=/usr/local/lib/game-mode/net clear
-RuntimeMaxSec=3h
 TimeoutStartSec=30
 TimeoutStopSec=5
 Restart=no

@@ -69,7 +69,7 @@ hl.config({
         },
     },
 
-    dwindle = { preserve_split = true },
+    dwindle = { preserve_split = true, force_split = 2 },      -- a new window comes to the right of (or below) the one in use
     master  = { new_status = "master" },
 
     misc = {

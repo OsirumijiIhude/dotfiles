@@ -46,7 +46,7 @@ In the Wi-Fi panel on the bar; an icon beside the Wi-Fi one shows what is on.
 - **Safe mode** (green): blocks ads, trackers, adult and scam sites in every app, with a local DNS filter and the
   [HaGeZi lists](https://github.com/hagezi/dns-blocklists). The panel can unblock a site and show what was blocked.
 - **Game modes** (amber): only Chess.com, only Lichess, or only one app you pick may use the internet. Coding agents named
-  in `src/etc/agents.conf` stay connected. It ends by itself after 3 hours.
+  in `src/etc/agents.conf` stay connected. It stays on until you end it (or restart).
 
 Each mode is a systemd service whose firewall and DNS changes sit in one nftables table, removed however the service ends.
 They need a system half, installed once (and again after changing anything in `src/`):

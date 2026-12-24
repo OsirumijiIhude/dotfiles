@@ -36,16 +36,16 @@ use)
         [ $on = true ] && kwriteconfig6 --file kdeglobals --group Sounds --key Theme "$2"
         kwriteconfig6 --file kded6rc --group Module-devicenotifications --key autoload false      # KDE's own plug-in sound: 'watch' does that
     fi
-    play message-new-instant ;;
+    play dialog-warning ;;
 notify)                                                # what dunst tells about the notification is in DUNST_*
     app=${DUNST_APP_NAME:-} from=${DUNST_DESKTOP_ENTRY:-}
     case "$app/$from" in
         battery/*) play battery-low ;;
         "Google Chrome"/*|Chromium/*|Brave*/*|*Firefox/*|"Microsoft Edge"/*|Vivaldi/*) ;;      # web pages stay silent, see dunstrc
         "KDE Connect"/*|*/*kdeconnect*) shopt -s nocasematch
-            if [[ "${DUNST_SUMMARY:-} ${DUNST_BODY:-}" =~ call ]]; then play phone-incoming-call; else play message-new-instant; fi ;;
+            if [[ "${DUNST_SUMMARY:-} ${DUNST_BODY:-}" =~ call ]]; then play phone-incoming-call; fi ;;
         */[Ss]lack*|*/*[Dd]iscord*|*/*[Tt]elegram*|*/[Ss]potify*) ;;      # these play their own
-        */?*) if [ "${DUNST_URGENCY:-}" = CRITICAL ]; then play dialog-warning; else play message-new-instant; fi ;;
+        */?*) if [ "${DUNST_URGENCY:-}" = CRITICAL ]; then play dialog-warning; fi ;;      # ordinary ones are silent
     esac ;;
 watch)
     ac=/sys/class/power_supply/AC/online; read -r was < $ac 2>/dev/null
@@ -62,8 +62,8 @@ build)
     python3 - "$mine/minecraft" <<'PY'
 import json, pathlib, re, shutil, subprocess, sys
 SOUNDS = {"device-added": "random/chestopen", "device-removed": "random/chestclosed", "power-plug": "block/beacon/activate", "power-unplug": "block/beacon/deactivate",
-          "message-new-instant": "random/orb", "message": "random/orb", "message-new-email": "random/orb", "bell": "note/bell", "dialog-information": "random/pop",
-          "dialog-warning": "note/bass", "dialog-error": "random/classic_hurt", "battery-low": "mob/zombie/say1", "battery-caution": "mob/zombie/say1",
+          "bell": "note/bell", "dialog-information": "random/pop",
+          "dialog-warning": "mob/zombie/say1", "dialog-error": "random/classic_hurt", "battery-low": "mob/zombie/hurt1", "battery-caution": "mob/zombie/hurt1",
           "phone-incoming-call": "item/goat_horn/call1", "complete": "random/levelup", "alarm-clock-elapsed": "random/levelup", "outcome-success": "mob/villager/yes1",
           "outcome-failure": "mob/villager/no1", "audio-volume-change": "random/click", "trash-empty": "random/burp"}
 assets, out = pathlib.Path.home() / ".minecraft/assets", pathlib.Path(sys.argv[1])
@@ -86,6 +86,8 @@ for name, sound in SOUNDS.items():
 if not made:
     sys.exit("The game's sounds are not on this computer. Start Minecraft once, then try again")
 (new / "index.theme").write_text("[Sound Theme]\nName=Minecraft\nInherits=ocean\nDirectories=stereo\n\n[stereo]\nOutputProfile=stereo\n")
+for name in ("message-new-instant", "message", "message-new-email"):
+    (new / "stereo" / f"{name}.disabled").touch()      # silent, also in programs that play this set themselves
 shutil.rmtree(out, ignore_errors=True); new.rename(out); print(made, "sounds")
 PY
     ;;
