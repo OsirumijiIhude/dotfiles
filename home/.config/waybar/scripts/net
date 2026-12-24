@@ -17,7 +17,7 @@ while :; do
     if   running game-mode@chesscom.service; then extra=" 󰡙" class=chess tip="Chess.com only"
     elif running game-mode@lichess.service;  then extra=" 󰡘" class=chess tip="Lichess only"
     elif running game-mode@focus.service;    then extra=" 󰓾" class=focus tip="Focus: one app only"
-    elif running safe-mode.service;          then extra=" 󰕥" class=safe tip="Safe mode is on"; fi
+    elif running safe-mode.service;          then class=safe tip="Safe mode is on"; fi      # shown by the lock on the Wi-Fi sign
     running hotspot.service && { extra+=" 󰀃" tip+="${tip:+\\n}Hotspot is on"; }
     for d in /sys/class/bluetooth/hci*:*; do [ -e "$d" ] && { extra+=" 󰂯" tip+="${tip:+\\n}Bluetooth device connected"; break; }; done
     if [ -z "$dev" ]; then
@@ -31,6 +31,7 @@ while :; do
     if [ -n "$quality" ]; then
         quality=$(( quality * 100 / 70 ))
         if (( quality >= 65 )); then icon="󰤨"; elif (( quality >= 35 )); then icon="󰤥"; else icon="󰤟"; fi
+        [ "$class" = safe ] && { if (( quality >= 65 )); then icon=$'\U000F092A'; else icon=$'\U000F0927'; fi; }
     fi
     speed $(( (rx - rx0) / 2 )); down=$out; speed $(( (tx - tx0) / 2 )); up=$out
     n=$(( ${#down} + ${#up} ))                         # the width follows a burst at once, but shrinks only after a calm minute

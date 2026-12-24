@@ -27,18 +27,26 @@ for code, name in ICONS.items():
         parse_path(path, TransformPen(Cu2QuPen(pen, 1.0, reverse_direction=True), (k, 0, 0, -k, (advance - size) / 2, MIDDLE + size / 2)))
         out[g] = pen.glyph(); order.append(g); cmap[code] = g; widths[g] = (advance, 0); continue
     solid = name.endswith(" filled"); name = name.removesuffix(" filled")      # the outline without the hole in it
+    arcs = 2 if name.endswith(" weak") else 3; name = name.split()[0]      # of the Wi-Fi sign beside a lock
     if name not in glyphs: sys.exit(f"Lucide has no icon called {name}")
     size = 1150 if name.startswith("arrow") else 1500   # of the 24-unit box, for text of 1000
     advance = 720 if name.startswith("arrow") else 1500
     k = size / em; pen = TTGlyphPen(None); g = f"{name}.{code:x}"
     shape = RecordingPen(); glyphs[name].draw(shape)
-    if solid:
+    if solid or name == "wifi-lock":
         parts, part = [], []
         for step in shape.value:
             part.append(step)
             if step[0] in ("closePath", "endPath"): parts.append(part); part = []
         wide = lambda p: max(x for _, pts in p for x, _ in filter(None, pts)) - min(x for _, pts in p for x, _ in filter(None, pts))
-        shape.value = max(parts, key=wide)
+        if solid:
+            shape.value = max(parts, key=wide)
+        else:                                            # the lock: its body filled, so it is still a lock 7 pixels wide; and fewer arcs for a weaker signal
+            top = lambda p: high - max(y for _, pts in p for _, y in filter(None, pts))
+            left = lambda p: min(x for _, pts in p for x, _ in filter(None, pts))
+            lock = [p for p in parts if left(p) > 0.48 * em]; signs = sorted((p for p in parts if left(p) <= 0.48 * em), key=top)
+            if len(lock) == 3: lock.remove(min(lock, key=lambda p: (-top(p), wide(p))))
+            shape.value = [step for p in signs[3 - arcs:] + lock for step in p]
     b = src["glyf"][name] if "glyf" in src else None
     centre = (low + high) / 2
     shape.replay(TransformPen(pen, (k, 0, 0, k, (advance - size) / 2, MIDDLE - centre * k)))

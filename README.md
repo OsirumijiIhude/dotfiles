@@ -39,9 +39,12 @@ the Wi-Fi connection drops right after it was started. Name and password are in 
 
     sudo bash ~/.local/share/hotspot/install.sh             # add "remove" to take it out
 
+While it is on, the panel lists the connected devices by name. You can rename one, kick it (out until the hotspot is switched off) or
+block it for good. Phones may come back under a made-up new address, so changing the password is the sure way to keep someone out.
+
 ## Network modes
 
-In the Wi-Fi panel on the bar; an icon beside the Wi-Fi one shows what is on.
+In the Wi-Fi panel on the bar. Safe mode puts a lock on the Wi-Fi sign; a game mode shows its own icon beside it.
 
 - **Safe mode** (green): blocks ads, trackers, adult and scam sites in every app, with a local DNS filter and the
   [HaGeZi lists](https://github.com/hagezi/dns-blocklists). The panel can unblock a site and show what was blocked.

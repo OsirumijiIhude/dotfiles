@@ -63,6 +63,8 @@ LANGUAGES = {"en": "English", "es": "Spanish", "fr": "French", "pt": "Portuguese
              "zu": "Zulu", "xh": "Xhosa", "sw": "Swahili", "yo": "Yoruba", "ig": "Igbo", "af": "Afrikaans", "ar": "Arabic", "hi": "Hindi", "ru": "Russian", "nl": "Dutch", "sv": "Swedish", "la": "Latin"}
 BLOCKED = HOME / ".config/waybar-island/blocked.json"
 HOTSPOT = HOME / ".config/hotspot.json"
+DEVICES = HOME / ".config/hotspot-devices.json"      # names you gave, and who is kept out: read by hotspot.service
+SPOT_STATE = Path(DRY).with_name("hotspot-status.json") if DRY else Path("/run/hotspot/status.json")
 
 
 # ---------- Small helpers ----------
@@ -726,6 +728,12 @@ class Network(Panel):
         self.spot_note = text("", "small", wrap=3)
         self.spot_name, self.spot_word = text("", grow=True), text("", "small")
         self.spot_code = Gtk.Image(halign=Gtk.Align.START)
+        self.guest_scroll, self.guests = rows(186); self.guest_words = {}; self.naming = None
+        self.guest_name = Gtk.Entry(hexpand=True, max_length=40); self.guest_name.connect("activate", lambda e: self.save_guest())
+        self.guest_edit = box(self.guest_name, button("Save", self.save_guest, "main"), gap=6)
+        self.guest_note = text("", "small", wrap=2)
+        self.out_link = button("", lambda: self.out_scroll.set_visible(not self.out_scroll.get_visible()), "link")
+        self.out_scroll, self.outside = rows(150)
         self.spot_links = box(button("Show code to scan", self.show_code, "link"), button("Change name or password", lambda: self.edit_spot(True), "link"), gap=12)
         self.new_name, self.new_word = Gtk.Entry(placeholder_text="Name", hexpand=True, max_length=32), Gtk.Entry(placeholder_text="Password, 8 or more", hexpand=True, max_length=63)
         for e in (self.new_name, self.new_word):
@@ -758,7 +766,8 @@ class Network(Panel):
 
         for part in (
             box(section(I["wifi"], "Wi-Fi", self.wifi_on), self.wifi_scroll, self.asking, self.note, down=True, gap=4),
-            box(section(I["hotspot"], "Hotspot", self.spot_on), self.spot_note, box(self.spot_name, self.spot_word, gap=8), self.spot_links, self.spot_code, self.spot_edit, self.spot_setup, down=True, gap=4),
+            box(section(I["hotspot"], "Hotspot", self.spot_on), box(self.spot_name, self.spot_word, gap=8), self.spot_links, self.spot_code, self.spot_edit, self.spot_note, self.spot_setup,
+                self.guest_scroll, self.guest_edit, self.guest_note, self.out_link, self.out_scroll, down=True, gap=4),
             box(section(I["bluetooth"], "Bluetooth", self.blue_on), self.blue_scroll, down=True, gap=4),
             box(section(I["shield"], "Safe mode", self.safe_on), self.safe_note, self.safe_links, self.unblocking, down=True, gap=4),
             box(text("Mode", "head"), strip, self.mode_note, self.apps_scroll, down=True, gap=6),
@@ -775,6 +784,7 @@ class Network(Panel):
 
     def open(self):
         self.asking.hide(); self.unblocking.hide(); self.note.hide(); self.apps_scroll.hide(); self.spot_edit.hide(); self.spot_code.hide()
+        self.guest_edit.hide(); self.guest_note.hide(); self.out_scroll.hide(); self.naming = None
         self.choosing = False; self.secret = None; self.pings = {}; self.asked = time.monotonic()
         usage.count()
         Panel.open(self)
@@ -952,27 +962,106 @@ class Network(Panel):
         run("systemctl", "start" if on else "stop", "hotspot.service", then=self.failed)
 
     def show_spot(self):
-        ready, on = Path("/etc/systemd/system/hotspot.service").exists() or bool(DRY), (UNITS / "hotspot.service").is_dir()
         try:
-            s = json.loads(Path("/run/hotspot/status.json").read_text())
+            s = json.loads(SPOT_STATE.read_text())
         except (OSError, ValueError):
             s = {}
+        ready, on = Path("/etc/systemd/system/hotspot.service").exists() or bool(DRY), (UNITS / "hotspot.service").is_dir() or bool(DRY and s.get("state") == "on")
         state = s.get("state") if on or s.get("state") == "failed" else "off"
         name, word = self.spot()
-        self.spot_on.set_visible(ready); self.spot_on.show_state(on); self.spot_setup.set_visible(not ready)
+        self.spot_on.set_visible(ready); self.spot_on.show_state(on); self.spot_setup.set_visible(not ready or self.old_spot())
+        self.spot_setup.get_child().set_text("Update the hotspot" if ready else "Set up the hotspot")
         words = "Shares this laptop's internet while it stays on Wi-Fi"
         if state == "starting":
             words = "Starting…"
         elif state == "failed":
             words = s.get("why", "It did not start")
         elif state == "on":
-            guests = s.get("guests", []); words = f"On, {s.get('band')}. " + ("Connected: " + ", ".join(guests) if guests else "Nobody is connected yet")
+            n = len(s.get("devices", s.get("guests", [])))
+            words = f"On, {s.get('band')}. " + (f"{n} device{'s' if n > 1 else ''} connected" if n else "Nobody is connected yet")
             if current()[0]:
                 words += ". Its guests are offline while a mode is on"
         self.spot_note.set_text(words); mark(self.spot_note, "bad", state == "failed")
         self.spot_name.set_text(name); self.spot_word.set_text(word)
         for w in (self.spot_name.get_parent(), self.spot_links):
             w.set_visible(ready and not self.spot_edit.get_visible())
+        self.show_guests(s if state == "on" else {})
+
+    def old_spot(self):
+        """The installed half is older than this one, and cannot name, kick or block devices yet."""
+        try:
+            return not DRY and Path("/usr/local/lib/hotspot/hotspot").read_text() != (HOME / ".local/share/hotspot/src/hotspot").read_text().replace("@HOME@", str(HOME))
+        except OSError:
+            return False
+
+    def devices(self):
+        try:
+            d = json.loads(DEVICES.read_text())
+        except (OSError, ValueError):
+            d = {}
+        return {key: d[key] if isinstance(d, dict) and isinstance(d.get(key), dict) else {} for key in ("names", "blocked", "out", "called")}
+
+    def keep_devices(self, d):
+        new = DEVICES.with_suffix(".new")
+        with os.fdopen(os.open(new, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as f:
+            json.dump(d, f, indent=1)
+        os.replace(new, DEVICES)
+
+    def show_guests(self, s):
+        """Who is connected, with what can be done about it, and who is kept out."""
+        d = self.devices(); kicked = {m for m, t in d["out"].items() if s and t >= s.get("began", 0)}
+        here = [g for g in s.get("devices", []) if g["mac"] not in kicked and g["mac"] not in d["blocked"]]
+        self.fill("guests", self.guests, [(g["mac"], d["names"].get(g["mac"]) or g["name"]) for g in here] or [("", name) for name in s.get("guests", [])], self.guest_row)
+        for g in here:                                          # these change all the time: only the words, so a button never moves under the pointer
+            signal, used = g.get("signal", 0), g.get("up", 0) + g.get("down", 0)
+            words = "Strong signal" if signal >= -60 else "Good signal" if signal >= -72 else "Weak signal"
+            if g["mac"] in self.guest_words:
+                self.guest_words[g["mac"]].set_text(f"{words}, {size(used)}")
+        self.guest_scroll.set_visible(bool(self.guests.get_children()))
+        out = [(m, name, "Blocked for good") for m, name in d["blocked"].items()] + [(m, d["called"].get(m, m), "Until the hotspot is switched off") for m in kicked if m not in d["blocked"]]
+        self.fill("outside", self.outside, out, self.out_row)
+        self.out_link.set_visible(bool(out)); self.out_link.get_child().set_text(f"Kept out: {len(out)}")
+        if not out:
+            self.out_scroll.hide()
+
+    def guest_row(self, mac, name):
+        line = box(text("", "small", grow=True), gap=12); self.guest_words[mac] = line.get_children()[0]
+        for words, act in (("Rename", self.rename_guest), ("Kick", self.kick), ("Block", self.block_guest)) if mac else ():
+            line.add(button(words, lambda act=act: act(mac, name), "link"))
+        return box(text(name, grow=True), line, down=True, cls="guest")
+
+    def out_row(self, mac, name, why):
+        return box(text(name, grow=True), box(text(why, "small", grow=True), button("Let in", lambda: self.let_in(mac, name), "link"), gap=12), down=True, cls="guest")
+
+    def told(self, words):
+        self.guest_note.set_text(words); self.guest_note.show(); self.guest_edit.hide(); self.typing(False); self.naming = None; self.show_spot()
+
+    def kick(self, mac, name):
+        """Kept out until the hotspot is switched off: a phone that is only disconnected is back within seconds."""
+        d = self.devices(); d["out"][mac] = time.time(); d["called"][mac] = name; self.keep_devices(d)
+        self.told(f"{name} is out until you switch the hotspot off")
+
+    def block_guest(self, mac, name):
+        d = self.devices(); d["blocked"][mac] = name; d["out"].pop(mac, None); self.keep_devices(d)
+        self.told(f"{name} is blocked for good")
+
+    def let_in(self, mac, name):
+        d = self.devices()
+        for key in ("blocked", "out", "called"):
+            d[key].pop(mac, None)
+        self.keep_devices(d); self.told(f"{name} may connect again")
+
+    def rename_guest(self, mac, name):
+        self.naming = mac; self.guest_note.hide(); self.guest_name.set_text(name); self.guest_edit.show(); self.typing(True); self.guest_name.grab_focus()
+
+    def save_guest(self):
+        name = " ".join(self.guest_name.get_text().split())
+        if self.naming:
+            d = self.devices(); d["names"].pop(self.naming, None)
+            if name:
+                d["names"][self.naming] = name
+            self.keep_devices(d)
+        self.guest_edit.hide(); self.typing(False); self.naming = None; self.show_spot()
 
     def show_code(self):
         if self.spot_code.get_visible():
@@ -1194,6 +1283,7 @@ button:active { background: alpha(@main-fg, 0.16); }
 button.on { background: alpha(@main-fg, 0.07); }
 button.tall { padding: 7px 10px; margin: 0; background: alpha(@main-fg, 0.06); } button.tall:hover { background: alpha(@main-fg, 0.12); }
 button.round { padding: 4px; }
+.guest { padding: 5px 8px; }
 button.link { padding: 2px 0; } button.link:hover { background: none; } button.link label { color: alpha(@main-fg, 0.62); font-size: 11px; } button.link:hover label { color: @main-fg; }
 button.main { background: @wb-act-bg; } button.main label { color: @wb-act-fg; font-weight: 600; }
 .strip { background: alpha(@main-fg, 0.06); border-radius: 10px; padding: 3px; }

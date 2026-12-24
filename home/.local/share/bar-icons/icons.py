@@ -11,6 +11,7 @@ ICONS = {slot(c, r'"text":"(.)","class":"activated'): "coffee", slot(c, r'"text"
     0xF075F: "volume-x", 0xF057F: "volume", 0xF0580: "volume-1", 0xF057E: "volume-2", 0xF02CB: "headphones", 0xF036C: "mic", 0xF036D: "mic-off",
     0xF00DB: "sun-dim", 0xF00DE: "sun-medium", 0xF00E0: "sun", 0xF02D6: "circle-help", 0xF008E: "battery", 0xF007B: "battery-low", 0xF007E: "battery-medium",
     0xF0079: "battery-full", 0xF0084: "battery-charging", 0xF0425: "power",
+    0xF092A: "wifi-lock", 0xF0927: "wifi-lock weak",      # the connection while safe mode is on
     0xF0928: "wifi", 0xF0925: "wifi-high", 0xF0922: "wifi-high", 0xF091F: "wifi-low", 0xF0200: "ethernet-port", 0xF00AF: "bluetooth", 0xF04FE: "focus", 0xF0141: "chevron-left", 0xF0142: "chevron-right", 0xF0415: "plus",
     0xF02D5: "heart", 0xF02D1: "heart filled", 0xF073A: "ban", 0xF0003: "radio-tower", 0xF0432: "qr-code", 0xF0156: "x",
     0xF009A: "bell", 0xF009B: "bell-off",

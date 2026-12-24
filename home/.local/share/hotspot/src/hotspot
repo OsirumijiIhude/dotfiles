@@ -9,12 +9,16 @@ interface (ap0) to the card, on the channel of the current Wi-Fi network, and sh
 wpa_supplicant is the access point, dnsmasq gives out addresses, nftables translates them. The Wi-Fi connection is left alone.
 If it is lost within a minute and a half of starting, the hotspot switches itself off again.
 
-Name and password: ~/.config/hotspot.json. What it is doing: /run/hotspot/status.json.
+Name and password: ~/.config/hotspot.json. What it is doing, and who is connected: /run/hotspot/status.json.
+Who may not connect, and the names you gave to devices: ~/.config/hotspot-devices.json, written by the panel on the bar:
+    {"names": {MAC: name}, "blocked": {MAC: name}, "out": {MAC: time}}      out: kicked at that time, until the hotspot is switched off
+A device that is kept out is refused by the access point, gets no address, and nothing it sends is passed on.
 Look-ups of the guests go through safe mode and the game modes like the laptop's own, when those are on.
 """
 import hashlib
 import json
 import os
+import re
 import secrets
 import shutil
 import signal
@@ -27,6 +31,7 @@ import time
 from pathlib import Path
 
 SETTINGS = Path("@HOME@/.config/hotspot.json")
+DEVICES = Path("@HOME@/.config/hotspot-devices.json")
 RUN = Path("/run/hotspot")
 AP, NET = "ap0", "10.77.0"
 TRIAL = 90                                   # seconds in which losing the Wi-Fi connection is blamed on the hotspot
@@ -35,6 +40,11 @@ RULES = f"""
 table ip hotspot
 delete table ip hotspot
 table ip hotspot {{
+    set barred {{ type ether_addr; }}
+    chain door {{
+        type filter hook prerouting priority -300; policy accept;
+        iifname "{AP}" ether saddr @barred drop
+    }}
     chain share {{
         type nat hook postrouting priority 100; policy accept;
         ip saddr {NET}.0/24 oifname != "{AP}" masquerade
@@ -71,7 +81,8 @@ def tell(state, **more):
 
 class Card:
     GET_INTERFACE, NEW_INTERFACE, DEL_INTERFACE, GET_STATION = 5, 7, 8, 17
-    IFINDEX, IFNAME, IFTYPE, MAC, FREQ = 3, 4, 5, 6, 38
+    IFINDEX, IFNAME, IFTYPE, MAC, FREQ, FACTS = 3, 4, 5, 6, 38, 21
+    UP, DOWN, SIGNAL, TIME = 23, 24, 7, 16             # of a device, among its facts: bytes from it and to it, dBm, seconds
 
     def __init__(self):
         self.s = socket.socket(socket.AF_NETLINK, socket.SOCK_RAW, 16); self.s.bind((0, 0)); self.s.settimeout(5)
@@ -132,7 +143,13 @@ class Card:
             self.ask(self.family, self.DEL_INTERFACE, [(self.IFINDEX, self.index(AP))])
 
     def guests(self):
-        return [dict(a)[self.MAC].hex(":") for a in self.ask(self.family, self.GET_STATION, [(self.IFINDEX, self.index(AP))], dump=True)]
+        """Who is connected: {MAC: {up, down, signal, time}}."""
+        found = {}
+        for a in map(dict, self.ask(self.family, self.GET_STATION, [(self.IFINDEX, self.index(AP))], dump=True)):
+            facts = dict(self.attributes(a.get(self.FACTS, b"")))
+            found[a[self.MAC].hex(":")] = {key: int.from_bytes(facts[n], "little", signed=key == "signal")
+                                           for key, n in (("up", self.UP), ("down", self.DOWN), ("signal", self.SIGNAL), ("time", self.TIME)) if n in facts}
+        return found
 
     def broadcast(self, name, password, frequency):
         """Start the access point; returns its process once it can be seen."""
@@ -159,7 +176,7 @@ class Card:
 
 def access_point(name, password, frequency):
     key = hashlib.pbkdf2_hmac("sha1", password.encode(), name.encode(), 4096, 32).hex()        # so nothing needs quoting
-    return (f"ap_scan=2\nnetwork={{\n    ssid={name.encode().hex()}\n    mode=2\n    frequency={frequency}\n    key_mgmt=WPA-PSK\n    proto=RSN\n"
+    return (f"ctrl_interface={RUN}/ap\nap_scan=2\nnetwork={{\n    ssid={name.encode().hex()}\n    mode=2\n    frequency={frequency}\n    key_mgmt=WPA-PSK\n    proto=RSN\n"
             f"    pairwise=CCMP\n    group=CCMP\n    psk={key}\n}}\n")
 
 
@@ -175,9 +192,127 @@ def settings():
     return name, password
 
 
+# ---------- Devices: what they are called, and who is kept out ----------
+
+ADDRESS = re.compile(r"([0-9a-f]{2}:){5}[0-9a-f]{2}")
+
+
+class Wishes:
+    """~/.config/hotspot-devices.json. It is an ordinary file of the user, so nothing in it is trusted to be well formed."""
+
+    def __init__(self):
+        self.began, self.stamp, self.names, self.out = time.time(), 0, {}, set()
+
+    def read(self):
+        """True if it has changed since the last time."""
+        try:
+            stamp = DEVICES.stat().st_mtime_ns
+        except OSError:
+            stamp = None
+        if stamp == self.stamp:
+            return False
+        self.stamp, said = stamp, {}
+        try:
+            if stamp and DEVICES.stat().st_size < 1 << 20:
+                said = json.loads(DEVICES.read_text())
+        except (OSError, ValueError):
+            pass
+        def part(key):
+            p = said.get(key) if isinstance(said, dict) else None
+            return {m: v for m, v in p.items() if ADDRESS.fullmatch(m)} if isinstance(p, dict) else {}
+        self.names = {m: v[:40] for m, v in part("names").items() if isinstance(v, str) and v.strip()}
+        self.out = set(part("blocked")) | {m for m, t in part("out").items() if isinstance(t, (int, float)) and t >= self.began}
+        return True
+
+
+class Door:
+    """Keeps devices out, in three places: the access point, the firewall, and the address service (which never hears them)."""
+
+    def __init__(self):
+        self.out = set()
+
+    def say(self, *orders):
+        """Orders to the access point (wpa_supplicant). One that fails is no reason to stop: the firewall holds anyway."""
+        me = RUN / "ap-orders"; me.unlink(missing_ok=True)
+        try:
+            with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as s:
+                s.bind(str(me)); s.settimeout(2); s.connect(str(RUN / "ap" / AP))
+                for order in orders:
+                    s.send(order.encode()); answer = s.recv(4096).decode(errors="replace").strip()
+                    if answer != "OK":
+                        print(f"hotspot: {order}: {answer}", file=sys.stderr, flush=True)
+        except OSError as e:
+            print("hotspot: the access point did not listen:", e, file=sys.stderr, flush=True)
+        me.unlink(missing_ok=True)
+
+    def keep_out(self, out, afresh=False):
+        """afresh: the access point has just been started and knows nothing yet."""
+        new, back = out - (set() if afresh else self.out), self.out - out
+        if out != self.out:
+            rules = "flush set ip hotspot barred\n" + (f"add element ip hotspot barred {{ {', '.join(sorted(out))} }}\n" if out else "")
+            if run("nft", "-f", "-", input=rules).returncode:
+                print("hotspot: the firewall refused the list", file=sys.stderr, flush=True)
+        self.out = set(out)
+        orders = [f"DENY_ACL DEL_MAC {m}" for m in sorted(back)] + [order for m in sorted(new) for order in (f"DENY_ACL ADD_MAC {m}", f"DEAUTHENTICATE {m}")]
+        if orders:
+            self.say(*orders)
+
+    def check(self, here):
+        still = sorted(self.out & set(here))
+        if still:
+            self.say(*(f"DEAUTHENTICATE {m}" for m in still))
+
+
+class Names:
+    """What the devices call themselves when they ask for an address."""
+    KINDS = (("android", "Android phone"), ("msft", "Windows computer"), ("dhcpcd", "Linux device"), ("udhcp", "Small device"), ("hp ", "Printer"))
+
+    def __init__(self):
+        self.asked, self.said, self.kind, self.makers = {}, {}, {}, None
+
+    def hear(self, line):
+        """A line of dnsmasq's log. Those about one request begin with the same number."""
+        m = re.search(r"dnsmasq-dhcp\[\d+\]: (\d+) (.+)", line)
+        if not m:
+            return
+        if len(self.asked) > 200:
+            self.asked.clear()
+        n, words = m.groups(); about = self.asked.setdefault(n, {})
+        if words.startswith("client provides name: "):
+            about["name"] = words[22:].split(".")[0]
+        elif words.startswith("vendor class: "):
+            about["kind"] = words[14:]
+        elif words.startswith(("DHCPDISCOVER", "DHCPREQUEST", "DHCPINFORM", "DHCPACK")):
+            who = ADDRESS.search(words)
+            if who:
+                about["who"] = who[0]
+        if "who" in about:
+            if "name" in about:
+                self.said[about["who"]] = " ".join(re.sub(r"[-_]+", " ", about["name"]).split())[:40]
+            if "kind" in about:
+                self.kind[about["who"]] = about["kind"].lower()
+
+    def maker(self, mac):
+        if int(mac[1], 16) & 2:                                  # made up by the device, as phones do
+            return None
+        if self.makers is None:
+            try:
+                self.makers = dict(re.findall(r"^([0-9A-F]{6})\s+\(base 16\)\s+(\S+)", Path("/usr/share/hwdata/oui.txt").read_text(errors="replace"), re.M))
+            except OSError:
+                self.makers = {}
+        return self.makers.get(mac.replace(":", "")[:6].upper())
+
+    def of(self, mac):
+        if self.said.get(mac):
+            return self.said[mac]
+        kind = next((name for start, name in self.KINDS if self.kind.get(mac, "").startswith(start)), None)
+        maker = None if kind else self.maker(mac)
+        return kind or (f"{maker.strip(',.').title()} device" if maker else "Unnamed device")
+
+
 # ---------- Sharing ----------
 
-def share():
+def share(names):
     for command in (["ip", "addr", "add", f"{NET}.1/24", "dev", AP], ["ip", "link", "set", AP, "up"]):
         r = run(*command)
         if r.returncode:
@@ -191,9 +326,16 @@ def share():
             run("iptables", "-w", "-I", "DOCKER-USER", *rule)
     leases = RUN / "leases"; leases.touch()
     # Not as the user "dnsmasq": the filters of safe mode and game modes let that one through unfiltered
-    return subprocess.Popen(["dnsmasq", "--conf-file=/dev/null", "--keep-in-foreground", "--pid-file=", "--user=nobody", "--log-facility=-", f"--interface={AP}",
+    p = subprocess.Popen(["dnsmasq", "--conf-file=/dev/null", "--keep-in-foreground", "--pid-file=", "--user=nobody", "--log-facility=-", f"--interface={AP}",
                              "--except-interface=lo", "--bind-interfaces", f"--dhcp-range={NET}.10,{NET}.200,12h", "--dhcp-authoritative", f"--dhcp-leasefile={leases}",
-                             "--no-hosts", "--resolv-file=/etc/resolv.conf", "--cache-size=1000"])
+                             "--no-hosts", "--resolv-file=/etc/resolv.conf", "--cache-size=1000", "--log-dhcp"], stderr=subprocess.PIPE, text=True, errors="replace")
+    def listen():
+        for line in p.stderr:
+            names.hear(line)
+            if "dnsmasq-dhcp" not in line or "DHCPACK" in line:      # its log says far more than is worth keeping
+                print(line, end="", file=sys.stderr, flush=True)
+    threading.Thread(target=listen, daemon=True).start()
+    return p
 
 
 def clear():
@@ -212,7 +354,7 @@ def clear():
 
 def serve(card=None):
     tell("starting")
-    helpers = {}
+    helpers, names, wishes, door = {}, Names(), Wishes(), Door()
     try:
         name, password = settings()
         clear(); card = card or Card()
@@ -221,7 +363,8 @@ def serve(card=None):
         run("nmcli", "device", "set", AP, "managed", "no")                                   # also in NetworkManager's settings
         helpers["dns"] = None
         helpers["ap"] = card.broadcast(name, password, frequency)
-        helpers["dns"] = share()
+        helpers["dns"] = share(names)
+        wishes.read(); door.keep_out(wishes.out, afresh=True)
         began, lost, moved, again = time.monotonic(), 0, 0, 0
         while True:
             if helpers["dns"].poll() is not None:
@@ -238,10 +381,14 @@ def serve(card=None):
                 if helpers["ap"].poll() is None:
                     helpers["ap"].terminate(); helpers["ap"].wait(5)
                 frequency, moved = now or frequency, 0
-                helpers["ap"] = card.broadcast(name, password, frequency)
-            names = {m: n for m, n in (line.split()[1:4:2] for line in (RUN / "leases").read_text().splitlines() if len(line.split()) > 3)}
-            tell("on", name=name, band="5 GHz" if frequency > 4000 else "2.4 GHz", guests=[names.get(g, "*").replace("*", "") or "A device" for g in card.guests()])
-            time.sleep(3)
+                helpers["ap"] = card.broadcast(name, password, frequency); door.keep_out(door.out, afresh=True)
+            here = card.guests(); door.check(here)
+            tell("on", name=name, band="5 GHz" if frequency > 4000 else "2.4 GHz", began=wishes.began, devices=[{"mac": m, "name": wishes.names.get(m) or names.of(m), **facts}
+                                                                                                               for m, facts in sorted(here.items(), key=lambda g: -g[1].get("time", 0)) if m not in door.out])
+            for _ in range(6):                                                               # three seconds, or until the panel asks for something
+                time.sleep(0.5)
+                if wishes.read():
+                    door.keep_out(wishes.out); break
     except Failed as e:
         tell("failed", why=str(e)); print("hotspot:", e, file=sys.stderr); code = 1
     except KeyboardInterrupt:
