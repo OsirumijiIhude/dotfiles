@@ -9,6 +9,8 @@ left part of the bar taken 2.2 s apart. Only the solid background of the pills c
 whatever is behind the bar. After three still pairs in a row it reloads the bar (SIGUSR2), and restarts it if that does
 not help. Nothing is checked while the bar is hidden, covered or locked, or the screen is off. No picture is saved.
 
+A bar that has exited is brought back by waybar-start, which keeps it running. If even that is gone, this starts it again.
+
     waybar-watch          keep watching (started by Hyprland, conf/autostart.lua)
     waybar-watch check    one check of each bar, changes nothing
 
@@ -115,7 +117,12 @@ def moving(bars):
     return {name: compare(first[name], second[name]) if still_there.get(name) == bars[name] else None for name in bars}
 
 
+def stopped_on_purpose():
+    return (Path(os.environ.get("XDG_RUNTIME_DIR", "/tmp")) / "bar-stopped").exists()      # waybar-start stop
+
+
 def start_bar():
+    """Start the bar and its keeper. Does nothing while the keeper runs: it brings the bar back by itself."""
     out("hyprctl", "dispatch", 'hl.dsp.exec_cmd("waybar-start")')
 
 
@@ -158,9 +165,16 @@ def watch():
     resting = {}                                            # screen: when to try it again
     uncovered = {}                                          # screen: when its bar last came back into view
     seen = set()
+    missing = 0
     while True:
         time.sleep(EVERY)
         try:
+            missing = 0 if bar_pids() or stopped_on_purpose() else missing + 1
+            if missing >= 2:
+                log("there is no bar: starting it")
+                start_bar()
+                missing = 0
+                continue
             bars = visible_bars()
             uncovered.update((name, time.time()) for name in set(bars) - seen)
             seen = set(bars)

@@ -32,14 +32,43 @@
 # Bar
 .config/waybar/config.jsonc
 .config/waybar/style.css
-.config/waybar/user-style.css
-.config/waybar/modules/island.jsonc
 .config/waybar/scripts/cpuinfo
 .config/waybar/scripts/gpuinfo
 .config/waybar/scripts/updates
+.config/waybar/scripts/net
+.config/waybar/scripts/heat
+.config/waybar/scripts/limits
 .local/bin/waybar-start
 .local/bin/waybar-watch
 .local/bin/waybar-island
+.local/bin/bar-panels
+.local/bin/session-helpers
+.local/bin/spotify-like
+.local/bin/sounds
+.local/share/waybar-island/island.c
+.local/share/waybar-island/bar.c
+.local/share/waybar-island/build
+.local/share/bar-icons/build.py
+.local/share/bar-icons/icons.py
+.local/share/bar-icons/LICENSE-lucide
+.local/share/fonts/BarIcons/BarIcons.ttf
+.local/share/keep-session/install.sh
+
+# Notifications
+.config/dunst/dunstrc
+
+# Hotspot (the system half needs its own install, see README)
+.local/share/hotspot/install.sh
+.local/share/hotspot/src/hotspot
+.local/share/hotspot/src/hotspot.service
+.local/share/hotspot/src/49-hotspot.rules
+.local/share/hotspot/src/90-hotspot.conf
+
+# File manager and other KDE / Qt programs
+.config/kdeglobals
+.config/dolphinrc
+.config/qt6ct/qt6ct.conf
+.local/share/kxmlgui5/dolphin/dolphinui.rc
 
 # Network modes: the button beside the Wi-Fi icon (see README; the system half needs its own install)
 .local/bin/game-mode

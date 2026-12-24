@@ -1,0 +1,96 @@
+# Notifications: small boxes under the bar's right end, at most three at a time. The colours follow the wallpaper: they are in
+# dunstrc.d/90-colors.conf, written by ~/.config/hypr/scripts/colors.
+#   left click: open it     right click: away with it     middle click: away with all     Super+... : dunstctl history-pop brings one back
+# The bell on the bar lists the latest ones
+
+[global]
+    follow = keyboard
+    origin = top-right
+    offset = (8, 6)
+    width = 300
+    height = (0, 76)
+    notification_limit = 3
+    indicate_hidden = yes
+    gap_size = 6
+    padding = 9
+    horizontal_padding = 11
+    text_icon_padding = 10
+    frame_width = 1
+    corner_radius = 13
+    separator_height = 0
+    transparency = 0
+    layer = overlay
+
+    font = "Noto Sans 9"
+    markup = full
+    format = "<b>%s</b>\n%b"
+    alignment = left
+    vertical_alignment = center
+    ellipsize = end
+    show_age_threshold = 60
+    show_indicators = no
+    ignore_newline = no
+
+    icon_position = left
+    min_icon_size = 26
+    max_icon_size = 30
+    icon_corner_radius = 7
+    enable_recursive_icon_lookup = true
+    icon_theme = "Tela-circle-dracula, breeze-dark, hicolor"
+
+    progress_bar = true
+    progress_bar_height = 5
+    progress_bar_frame_width = 0
+    progress_bar_min_width = 150
+    progress_bar_max_width = 290
+    progress_bar_corner_radius = 2
+
+    sort = yes
+    stack_duplicates = true
+    hide_duplicate_count = false
+    idle_threshold = 0
+    history_length = 50
+    sticky_history = yes
+    enable_posix_regex = true
+    always_run_script = false
+    browser = /usr/bin/xdg-open
+    dmenu = /usr/bin/rofi -config notification -dmenu -p dunst:
+    mouse_left_click = do_action, close_current
+    mouse_middle_click = close_all
+    mouse_right_click = close_current
+
+[urgency_low]
+    timeout = 2
+[urgency_normal]
+    timeout = 4
+[urgency_critical]
+    timeout = 8
+
+# Programs may ask to stay for ever (Chrome does). They leave after a few seconds too, and stay in the list behind the bar's bell.
+[from_programs]
+    desktop_entry = ".+"
+    msg_urgency = normal
+    override_dbus_timeout = 4
+
+# What the keys and the bar say about themselves is not news: it does not stay in the list.
+[own]
+    appname = "^(volume|brightness|power|battery|Music|Wallpapers|Privacy|HyDE|menu|ocr|Flight mode)$"
+    history_ignore = yes
+
+# KDE Connect only brings calls (its other phone notifications are switched off in KDE Connect itself): a call comes before everything else and stays longer.
+[phone]
+    appname = "^KDE Connect$"
+    urgency = critical
+    override_dbus_timeout = 25
+
+# Every notification passes here once, for its sound: see ~/.local/bin/sounds
+[sound]
+    summary = ".*"
+    script = sounds
+
+[slack]
+    desktop_entry = "^Slack$"
+    new_icon = slack
+[telegram]
+    desktop_entry = "^Telegram Desktop$"
+    new_icon = telegram-desktop

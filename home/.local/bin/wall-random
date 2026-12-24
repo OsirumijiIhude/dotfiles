@@ -62,7 +62,6 @@ fi
 new="${walls[0]}"
 ln -fs "$new" "$state/current"
 awww query >/dev/null 2>&1 || { setsid -f awww-daemon --format xrgb >/dev/null 2>&1; sleep 1; }
-(sleep 0.3; pkill -RTMIN+11 waybar) &                      # update the like heart in the bar
 colors="$HOME/.config/hypr/scripts/colors"                 # colours from the wallpaper, if that script is present
 [ -x "$colors" ] && "$colors" "$new" >/dev/null 2>&1          # takes about 0.1 s; run in line so the hourly timer does not cut it off
 exec awww img "$new" --transition-type fade --transition-duration 1.5 --transition-fps 60

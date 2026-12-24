@@ -1,15 +1,26 @@
 #!/usr/bin/env bash
-# Bar module: CPU temperature, coloured by how hot it is (blue cool, green, yellow, red hot); load average, clock and model in the
-# tooltip. The CPU icon and the load % are their own modules (custom/cpuicon, cpu), so every label keeps the bar's crisp 10 px font.
-for h in /sys/class/hwmon/hwmon*; do
-    [ "$(cat "$h/name" 2>/dev/null)" = coretemp ] && { temp=$(( $(cat "$h/temp1_input") / 1000 )); break; }
+# Bar module: CPU load in % and temperature, coloured by how hot it is; model, load average and clock speed in the tooltip.
+# Runs as long as the bar does, reads the kernel's files every 5 s and starts no programs. Waybar's own cpu module is not used:
+# when the kernel's idle counter runs ahead or steps back it shows numbers like 65533%. Here the load always stays within 0-100.
+. "${0%/*}/heat"
+wide=$'\u2007'                                          # a space exactly as wide as a digit, so nothing beside it moves
+exec {never}<> <(:)                                    # reading from this with a time limit is a sleep that starts nothing
+for h in /sys/class/hwmon/hwmon*; do read -r name < "$h/name"; case $name in coretemp|k10temp) sensor=$h/temp1_input ;; esac; done
+while IFS=$': \t' read -r a b rest; do [ "$a $b" = "model name" ] && { model=$rest; break; }; done < /proc/cpuinfo
+load=0 all0=0 idle0=0 wait=1
+while :; do
+    t=0 mhz=0 n=0
+    read -r _ user nice system idle iowait irq soft steal _ < /proc/stat
+    all=$(( user + nice + system + idle + iowait + irq + soft + steal )) idle=$(( idle + iowait ))
+    (( all > all0 )) && load=$(( 100 - 100 * (idle - idle0) / (all - all0) ))
+    (( load < 0 )) && load=0; (( load > 100 )) && load=100
+    all0=$all idle0=$idle
+    [ -n "$sensor" ] && read -r t < "$sensor"
+    read -r one five fifteen _ < /proc/loadavg
+    for f in /sys/devices/system/cpu/cpu[0-9]*/cpufreq/scaling_cur_freq; do read -r v < "$f" 2>/dev/null && mhz=$(( mhz + v / 1000 )) n=$(( n + 1 )); done
+    t=$(( t / 1000 )); (( t < 0 || t > 150 )) && t=0
+    heat "$t"; printf -v shown '%d%%' "$load"
+    printf '{"text": "%s <span color=\\"%s\\">%d°</span>%s", "tooltip": "%s\\nLoad: %d %%\\nTemperature: %d °C\\nLoad average: %s %s %s\\nAverage clock: %d MHz"}\n' \
+        "$shown" "$heat" "$t" "${wide:0:$(( load < 10 ))}" "$model" "$load" "$t" "$one" "$five" "$fifteen" "$(( n ? mhz / n : 0 ))" || exit 0
+    read -rt "$wait" -u "$never"; wait=5               # the first figure covers the time since the computer started: replace it soon
 done
-load=$(cut -d' ' -f1-3 /proc/loadavg)
-mhz=$(awk -F': ' '/^cpu MHz/ {s += $2; n++} END {if (n) printf "%.0f", s / n}' /proc/cpuinfo)
-model=$(awk -F': ' '/^model name/ {print $2; exit}' /proc/cpuinfo)
-tcol() { local t=$1
-    if   [ "$t" -le 35 ]; then echo '#5b9dff'; elif [ "$t" -le 45 ]; then echo '#4dc9e6'; elif [ "$t" -le 55 ]; then echo '#7bd88f'
-    elif [ "$t" -le 65 ]; then echo '#c8e06a'; elif [ "$t" -le 72 ]; then echo '#ffd84d'; elif [ "$t" -le 80 ]; then echo '#ff9f43'
-    elif [ "$t" -le 88 ]; then echo '#ff5c4d'; else echo '#ff2a2a'; fi; }
-text="<span color='$(tcol "${temp:-0}")'>${temp:-?}°C</span>"
-printf '{"text": "%s", "tooltip": "%s\\nLoad average: %s\\nAverage clock: %s MHz\\nTemperature: %s °C"}\n' "$text" "$model" "$load" "${mhz:-?}" "${temp:-?}"

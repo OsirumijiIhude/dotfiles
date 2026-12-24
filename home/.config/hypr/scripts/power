@@ -1,15 +1,31 @@
 #!/usr/bin/env bash
-# Power mode (power-profiles-daemon).  power cycle | saver | balanced | performance | status
+# Power mode (power-profiles-daemon). The bar's battery panel, a key and battery-watch use this.
+#   power mode auto|saver|balanced|performance [quiet]    choose, and keep it (also after a restart)
+#   power cycle              the next one
+#   power status             what the machine is doing now
+#   power apply              what the chosen mode asks for at this moment; battery-watch calls it when the charger or the level changes
+# auto: balanced, and saver while the battery is at 25 % or less. saver also switches blur and animations off.
 command -v powerprofilesctl >/dev/null || { notify-send -a power "Missing: power-profiles-daemon" "sudo pacman -S power-profiles-daemon && sudo systemctl enable --now power-profiles-daemon"; exit 1; }
-now=$(powerprofilesctl get)
+file=${XDG_STATE_HOME:-$HOME/.local/state}/power-mode
+chosen() { local m=""; read -r m < "$file" 2>/dev/null; echo "${m:-auto}"; }
+apply() {
+    local want=$1 bat=/sys/class/power_supply/BAT0 light=false
+    if [ "$want" = auto ]; then
+        want=balanced
+        [ "$(cat $bat/status 2>/dev/null)" = Discharging ] && [ "$(cat $bat/capacity)" -le 25 ] && want=saver
+    fi
+    [ "$want" = saver ] && { want=power-saver light=true; }
+    powerprofilesctl set "$want" 2>/dev/null || powerprofilesctl set balanced       # not every machine offers performance
+    hyprctl eval "if modes then modes.set('saver', $light) end" >/dev/null 2>&1
+}
 case "${1:-status}" in
-    cycle)       case "$now" in power-saver) next=balanced ;; balanced) next=performance ;; *) next=power-saver ;; esac ;;
-    saver)       next=power-saver ;;
-    balanced)    next=balanced ;;
-    performance) next=performance ;;
-    status)      echo "$now"; exit 0 ;;
-    *)           echo "usage: power cycle|saver|balanced|performance|status" >&2; exit 2 ;;
+    status) powerprofilesctl get; exit ;;
+    apply)  apply "$(chosen)"; exit ;;
+    mode)   next=${2:-} quiet=${3:-} ;;
+    cycle)  quiet=${2:-}; case "$(chosen)" in auto) next=saver ;; saver) next=balanced ;; balanced) next=performance ;; *) next=auto ;; esac ;;
+    *)      next=$1 quiet=${2:-} ;;
 esac
-# performance is not offered on every machine; fall back to balanced
-powerprofilesctl set "$next" 2>/dev/null || { next=balanced; powerprofilesctl set "$next"; }
-[ "${2:-}" = quiet ] || notify-send -a power -t 1500 -h string:x-canonical-private-synchronous:power "Power mode: $next"
+case "$next" in auto|saver|balanced|performance) ;; *) echo "usage: power mode auto|saver|balanced|performance | cycle | status | apply" >&2; exit 2 ;; esac
+mkdir -p "${file%/*}"; echo "$next" > "$file"
+apply "$next"
+[ "$quiet" = quiet ] || notify-send -a power -t 1500 -h string:x-canonical-private-synchronous:power "Power mode: $next"

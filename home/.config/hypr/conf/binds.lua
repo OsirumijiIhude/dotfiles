@@ -73,7 +73,7 @@ bind(mod .. " + X",         d.window.resize(), "Hold to resize window",        {
 ---------------------------------------------------------------- session
 bind(mod .. " + L",              run("pidof hyprlock || hyprlock"), "Lock screen")
 bind("CTRL + ALT + Delete",      run(s .. "powermenu"),             "Power menu")
-bind("ALT_R + Control_R",        run("pkill -SIGUSR1 waybar"),      "Show / hide the bar")
+bind("ALT_R + Control_R",        function() bar.show(not bar.shown) end, "Show / hide the bar")
 
 ---------------------------------------------------------------- apps
 bind(mod .. " + E",              run(cfg.files),                    "File manager")
@@ -151,6 +151,8 @@ for i = 1, 10 do
     bind(mod .. " + " .. key,           d.focus({ workspace = i }),                       "Go to workspace " .. i)
     bind(mod .. " + SHIFT + " .. key,   d.window.move({ workspace = i }),                 "Move window to workspace " .. i)
     bind(mod .. " + ALT + " .. key,     d.window.move({ workspace = i, follow = false }), "Send window to workspace " .. i .. " (stay here)")
+    bind(mod .. " + CTRL + " .. key,         d.focus({ workspace = 10 + i }),              "Go to workspace " .. 10 + i)
+    bind(mod .. " + CTRL + SHIFT + " .. key, d.window.move({ workspace = 10 + i }),        "Move window to workspace " .. 10 + i)
 end
 
 bind(mod .. " + CTRL + Right",       d.focus({ workspace = "r+1" }),        "Next workspace")

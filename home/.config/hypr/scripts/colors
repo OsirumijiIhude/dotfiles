@@ -5,6 +5,7 @@ Picks an accent from the picture and writes it where the desktop reads its colou
   ~/.config/hypr/colors.lua       window borders and group bar   (conf/look.lua)
   ~/.config/waybar/colors.css     the bar (reloads by itself)
   ~/.config/rofi/colors.rasi      launcher and menus
+  ~/.config/dunst/dunstrc.d/90-colors.conf   notifications
   ~/.config/kitty/colors-wallpaper.conf   terminal cursor, selection and tab accents (text colours stay as they are)
 Then re-applies the look to the running session. Called by wall-random on every wallpaper change.
 To keep fixed colours instead, create the file ~/.config/wallpaper/fixed-colors (and delete colors.lua to go back to the defaults).
@@ -69,7 +70,13 @@ write(HOME + "/.config/kitty/colors-wallpaper.conf", "# Written by ~/.config/hyp
       "active_border_color #%(accent)s\ninactive_border_color #%(inactive2)s\nactive_tab_background #%(accent)s\nactive_tab_foreground #%(bg)s\n"
       "inactive_tab_background #%(bg_alt)s\ninactive_tab_foreground #%(muted)s\nurl_color #%(accent2)s\n" % C)
 
+write(HOME + "/.config/dunst/dunstrc.d/90-colors.conf", "# Written by ~/.config/hypr/scripts/colors\n" + "".join(
+      '[%s]\n    background = "#%s"\n    foreground = "#%s"\n    frame_color = "%s"\n    highlight = "#%s"\n' % (name, C["bg"], C["fg"], frame, C["accent"])
+      for name, frame in (("urgency_low", "#%sff" % C["bg_alt"]), ("urgency_normal", "#%sff" % C["bg_alt"]), ("urgency_critical", "#ff7b72"))))
+
 # apply to the running session (no reload, so nothing flickers except the bar's own style refresh)
 subprocess.run(["hyprctl", "eval", 'if modes and modes.apply then modes.apply() else dofile(cfg.dir .. "conf/look.lua") end'], capture_output=True)
 subprocess.run(["pkill", "-USR1", "-x", "kitty"], capture_output=True)
+if subprocess.run(["pgrep", "-x", "dunst"], capture_output=True).returncode == 0:
+    subprocess.run(["dunstctl", "reload"], capture_output=True)
 print("accent #%(accent)s  second #%(accent2)s  background #%(bg)s  text #%(fg)s" % C)

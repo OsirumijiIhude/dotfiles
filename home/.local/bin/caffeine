@@ -9,7 +9,7 @@ who=Caffeine
 running() { pgrep -f "^systemd-inhibit --what=idle --who=$who " >/dev/null; }
 on()  { running || setsid -f systemd-inhibit --what=idle --who=$who --why="Caffeine mode" --mode=block sleep infinity >/dev/null 2>&1; }
 off() { pkill -f "^systemd-inhibit --what=idle --who=$who "; }
-refresh() { sleep 0.2; pkill -RTMIN+12 waybar; }
+refresh() { sleep 0.2; pkill -RTMIN+12 -x waybar; }
 
 case "${1:-}" in
 toggle) if running; then off; else on; fi; refresh ;;

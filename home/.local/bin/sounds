@@ -1,0 +1,92 @@
+#!/usr/bin/env bash
+# The desktop's sounds, in the set you choose in the sound panel on the bar.
+#   sounds use silent|ocean|minecraft    change the set (and play a sample)
+#   sounds which                         the set in use
+#   sounds play NAME                     one sound of the set, by its freedesktop name: device-added, complete, …
+#   sounds watch                         run with the session: plays when a charger or USB device is plugged in or pulled out
+#   sounds build                         make the Minecraft set from the game installed here (its sounds belong to Mojang: not for sharing)
+# dunst also runs this for every notification (~/.config/dunst/dunstrc).
+state=${XDG_CONFIG_HOME:-$HOME/.config}/sounds; mine=${XDG_DATA_HOME:-$HOME/.local/share}/sounds
+[ -n "${DUNST_ID:-}" ] && set -- notify
+which_set() { local s=""; read -r s < "$state/set" 2>/dev/null; echo "${s:-ocean}"; }
+
+play() {                                               # NAME: the same sound at most once in a second, however much happens at once
+    local set f d; set=$(which_set); [ "$set" = silent ] && return
+    for d in "$mine/$set" "/usr/share/sounds/$set"; do f=$d/stereo/$1.oga; [ -f "$f" ] && break; f=""; done
+    [ -n "$f" ] || return
+    local stamp=${XDG_RUNTIME_DIR:-/tmp}/sounds-$1 now=${EPOCHREALTIME/[.,]/} last=0
+    [ -f "$stamp" ] && read -r last < "$stamp"
+    (( now - ${last:-0} < 1000000 )) && return
+    echo "$now" > "$stamp"
+    pw-play --media-role Notification "$f" >/dev/null 2>&1
+}
+
+case ${1:-} in
+which) which_set ;;
+play) play "${2:?which sound?}" ;;
+use)
+    case ${2:-} in silent|ocean|minecraft) ;; *) echo "silent, ocean or minecraft" >&2; exit 2 ;; esac
+    if [ "$2" = minecraft ] && [ ! -f "$mine/minecraft/index.theme" ]; then "$0" build || exit; fi
+    mkdir -p "$state"; echo "$2" > "$state/set.new" && mv "$state/set.new" "$state/set"
+    on=true; [ "$2" = silent ] && on=false             # apps with sounds of their own follow this too
+    gsettings set org.gnome.desktop.sound event-sounds $on 2>/dev/null
+    [ $on = true ] && gsettings set org.gnome.desktop.sound theme-name "$2" 2>/dev/null
+    if command -v kwriteconfig6 >/dev/null; then
+        kwriteconfig6 --file kdeglobals --group Sounds --key Enable $on
+        [ $on = true ] && kwriteconfig6 --file kdeglobals --group Sounds --key Theme "$2"
+        kwriteconfig6 --file kded6rc --group Module-devicenotifications --key autoload false      # KDE's own plug-in sound: 'watch' does that
+    fi
+    play message-new-instant ;;
+notify)                                                # what dunst tells about the notification is in DUNST_*
+    app=${DUNST_APP_NAME:-} from=${DUNST_DESKTOP_ENTRY:-}
+    case "$app/$from" in
+        battery/*) play battery-low ;;
+        "KDE Connect"/*|*/*kdeconnect*) shopt -s nocasematch
+            if [[ "${DUNST_SUMMARY:-} ${DUNST_BODY:-}" =~ call ]]; then play phone-incoming-call; else play message-new-instant; fi ;;
+        */[Ss]lack*|*/*[Dd]iscord*|*/*[Tt]elegram*|*/[Ss]potify*) ;;      # these play their own
+        */?*|*[Cc]hrom*/*) if [ "${DUNST_URGENCY:-}" = CRITICAL ]; then play dialog-warning; else play message-new-instant; fi ;;
+    esac ;;
+watch)
+    ac=/sys/class/power_supply/AC/online; read -r was < $ac 2>/dev/null
+    LC_ALL=C udevadm monitor --udev --subsystem-match=power_supply --subsystem-match=usb/usb_device | while read -r _ _ what where _; do
+        case "$what $where" in
+            *power_supply*) read -r now < $ac 2>/dev/null || continue
+                [ "$now" = "$was" ] && continue
+                was=$now; if [ "$now" = 1 ]; then play power-plug; else play power-unplug; fi & ;;
+            "add "*)    play device-added & ;;         # a hub with ten things in it is one sound: see play
+            "remove "*) play device-removed & ;;
+        esac
+    done ;;
+build)
+    python3 - "$mine/minecraft" <<'PY'
+import json, pathlib, re, shutil, subprocess, sys
+SOUNDS = {"device-added": "random/chestopen", "device-removed": "random/chestclosed", "power-plug": "block/beacon/activate", "power-unplug": "block/beacon/deactivate",
+          "message-new-instant": "random/orb", "message": "random/orb", "message-new-email": "random/orb", "bell": "note/bell", "dialog-information": "random/pop",
+          "dialog-warning": "note/bass", "dialog-error": "random/classic_hurt", "battery-low": "mob/villager/no1", "battery-caution": "mob/villager/no1",
+          "phone-incoming-call": "item/goat_horn/call1", "complete": "random/levelup", "alarm-clock-elapsed": "random/levelup", "outcome-success": "mob/villager/yes1",
+          "outcome-failure": "mob/villager/no1", "audio-volume-change": "random/click", "trash-empty": "random/burp"}
+assets, out = pathlib.Path.home() / ".minecraft/assets", pathlib.Path(sys.argv[1])
+indexes = sorted(assets.glob("indexes/*.json"), key=lambda p: p.stat().st_mtime, reverse=True)
+if not indexes:
+    sys.exit("Minecraft (Java Edition) is not installed here")
+objects = json.loads(indexes[0].read_text())["objects"]
+new = out.with_name("minecraft.new"); shutil.rmtree(new, ignore_errors=True); (new / "stereo").mkdir(parents=True)
+made = 0
+for name, sound in SOUNDS.items():
+    thing = objects.get(f"minecraft/sounds/{sound}.ogg")
+    path = thing and assets / "objects" / thing["hash"][:2] / thing["hash"]
+    if not path or not path.exists():
+        continue
+    said = subprocess.run(["ffmpeg", "-hide_banner", "-i", path, "-af", "volumedetect", "-f", "null", "-"], capture_output=True, text=True).stderr
+    mean, top = (float(re.search(rf"{k}_volume: (\S+)", said)[1]) for k in ("mean", "max"))
+    gain = min(-24 - mean, -6 - top)                  # all equally loud, and none of them startling
+    done = subprocess.run(["ffmpeg", "-v", "error", "-y", "-i", path, "-af", f"volume={gain:.1f}dB", "-c:a", "libvorbis", "-q:a", "5", "-f", "ogg", new / "stereo" / f"{name}.oga"])
+    made += done.returncode == 0
+if not made:
+    sys.exit("The game's sounds are not on this computer. Start Minecraft once, then try again")
+(new / "index.theme").write_text("[Sound Theme]\nName=Minecraft\nInherits=ocean\nDirectories=stereo\n\n[stereo]\nOutputProfile=stereo\n")
+shutil.rmtree(out, ignore_errors=True); new.rename(out); print(made, "sounds")
+PY
+    ;;
+*) sed -n '2,8s/^# \?//p' "$0" ;;
+esac

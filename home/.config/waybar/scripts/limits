@@ -1,0 +1,17 @@
+#!/usr/bin/env bash
+# Bar module: how much is left of a coding assistant's usage limits.   limits claude|codex
+# Shows what is left of the week; amber below 25 %, red below 10 %. The 5 hour limit is in the tooltip. Reads what
+# saved (its timer fetches every 5 minutes); prints nothing if there is no such data.
+who=$1; dir="${XDG_CACHE_HOME:-$HOME/.cache}/ai-usage"
+f=$(find "$dir" -maxdepth 1 -name "$who.*json" -printf '%T@ %p\n' 2>/dev/null | sort -rn | head -1 | cut -d' ' -f2-)
+[ -n "$f" ] || { echo '{"text": ""}'; exit 0; }
+case $who in claude) name="Claude" icon="󰛄" ;; *) name="Codex" icon="󰋙" ;; esac
+jq -c --arg name "$name" --arg icon "$icon" --argjson age $(( $(date +%s) - $(stat -c %Y "$f") )) '
+  def left: if (.resets_at // 0) <= now then 100 else [100 - (.used_percentage // 0), 0] | max | round end;
+  def wait: (.resets_at - now) as $s | if $s >= 86400 then "\($s / 86400 | floor) d \($s % 86400 / 3600 | floor) h"
+            elif $s >= 3600 then "\($s / 3600 | floor) h \($s % 3600 / 60 | floor) min" else "\($s / 60 | ceil) min" end;
+  def line($what): if . == null then empty else "\($what): \(left) % left" + (if (.resets_at // 0) > now then ", resets in \(wait)" else "" end) end;
+  (.seven_day // .five_hour) as $w
+  | if $w == null then {text: ""} else ($w | left) as $l
+  | { text: "\($icon) \($l)%", class: [(if $l < 10 then "critical" elif $l < 25 then "warning" else "fine" end)],
+      tooltip: ([$name, (.five_hour | line("5 hours")), (.seven_day | line("Week")), (if $age > 900 then "Last known \($age / 60 | floor) min ago" else empty end)] | join("\n")) } end' "$f"

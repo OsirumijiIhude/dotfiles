@@ -1,0 +1,11 @@
+#!/usr/bin/env bash
+# Start the desktop's small background programs, each one only if it is not running: at login (conf/autostart.lua), and again
+# when they left because the message bus was replaced (waybar-start).
+keep() { pgrep -u "$UID" -x "$1" > /dev/null || { echo "starting $1"; setsid -f "$@" > /dev/null 2>&1 < /dev/null; }; }
+keep dunst                                # notifications
+keep hypridle                             # dims, locks and turns the screen off when idle
+keep nm-applet --indicator                # tray: networks
+keep blueman-applet                       # tray: Bluetooth
+keep udiskie --no-automount --smart-tray  # tray: USB drives
+pgrep -u "$UID" -f "^bash [^ ]*/sounds watch" > /dev/null || { echo "starting sounds"; setsid -f sounds watch > /dev/null 2>&1 < /dev/null; }      # plugged in, pulled out
+keep bar-panels                           # the panels under the bar: network, sound, brightness, song

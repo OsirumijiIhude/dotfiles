@@ -20,7 +20,7 @@ toggle)
         echo "$name" >>"$likes"
         notify-send -a Wallpapers -r 9411 "Liked $name" "It will come up twice as often"
     fi
-    pkill -RTMIN+11 waybar ;;
+    ;;
 *)
     if liked; then
         printf '{"text":"󰋑","class":"liked","tooltip":"Liked: %s\\nClick to unlike"}\n' "$name"

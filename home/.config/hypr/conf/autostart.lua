@@ -19,20 +19,14 @@ hl.on("hyprland.start", function()
     -- The bar, launcher and terminal read colour files written by scripts/colors; on a new machine they do not exist yet.
     start("sh -c '[ -f ~/.config/waybar/colors.css ] || " .. cfg.scripts .. "colors; exec waybar-start'")
     start("waybar-watch")                                     -- reloads the bar if it stops repainting
-    start("dunst")
+    start("session-helpers")                                  -- notifications, idle lock and the tray programs
     start("awww-daemon")                                      -- wallpaper; shows the last one again
-    start("hypridle")                                         -- dim, lock, screen off when idle
     start(cfg.scripts .. "battery-watch")                     -- power mode and low-battery warnings
     start(cfg.scripts .. "hp-f2-playpause")                   -- F2 (the dead privacy-screen key) = play / pause
 
     -- Clipboard history
     start("wl-paste --type text --watch cliphist store")
     start("wl-paste --type image --watch cliphist store")
-
-    -- Tray
-    start("nm-applet --indicator")
-    start("blueman-applet")
-    start("udiskie --no-automount --smart-tray")
 
     -- Closing the lid locks; it must not suspend.
     start('systemd-inhibit --what=handle-lid-switch --who=Hyprland --why="Lid locks instead of suspending" --mode=block sleep infinity')

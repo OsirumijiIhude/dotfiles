@@ -1,0 +1,161 @@
+#!/usr/bin/env python3
+"""Like songs on Spotify from the bar, through your own app on developer.spotify.com/dashboard.
+
+    spotify-like connect            sign in, once. Asks for the app's Client ID; its secret is not needed
+    spotify-like has TRACK          prints yes or no
+    spotify-like add TRACK          put it in Liked Songs
+    spotify-like remove TRACK       take it out again
+    spotify-like forget             sign out here
+
+It may only see and change your saved songs. The sign-in is kept in ~/.local/share/spotify-like, readable by you alone.
+Ends with 2 when nobody is signed in and with 3 when Spotify can't be reached.
+"""
+import base64
+import fcntl
+import hashlib
+import http.server
+import json
+import os
+import re
+import secrets
+import subprocess
+import sys
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+from pathlib import Path
+
+FOLDER = Path.home() / ".local/share/spotify-like"
+LOGIN = FOLDER / "login.json"
+PORT = 8898
+BACK = f"http://127.0.0.1:{PORT}/callback"
+MAY = "user-library-read user-library-modify"
+
+
+class Stop(Exception):
+    def __init__(self, words, code=1):
+        super().__init__(words); self.code = code
+
+
+def ask(method, url, headers=None, form=None):
+    """(status, answer) from Spotify."""
+    data = urllib.parse.urlencode(form).encode() if form else b"" if method == "PUT" else None
+    request = urllib.request.Request(url, data=data, method=method, headers={"User-Agent": "spotify-like", **(headers or {})})
+    try:
+        with urllib.request.urlopen(request, timeout=20) as response:
+            status, body = response.status, response.read()
+    except urllib.error.HTTPError as e:
+        status, body = e.code, e.read()
+    except OSError as e:
+        raise Stop("Spotify can't be reached", 3) from e
+    try:
+        return status, json.loads(body)
+    except ValueError:
+        return status, None
+
+
+def keep(login):
+    FOLDER.mkdir(parents=True, exist_ok=True); FOLDER.chmod(0o700)
+    new = LOGIN.with_suffix(".new")
+    with os.fdopen(os.open(new, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as f:
+        json.dump(login, f)
+    os.replace(new, LOGIN)
+
+
+def token(client, old=None, **form):
+    """Swap an approval or the saved sign-in for a pass that lasts an hour."""
+    status, got = ask("POST", "https://accounts.spotify.com/api/token", form={"client_id": client, **form})
+    if status == 400 and old and (got or {}).get("error") == "invalid_grant":
+        LOGIN.unlink(missing_ok=True); raise Stop("Spotify has ended this sign-in. Connect again", 2)
+    if status != 200 or "access_token" not in (got or {}):
+        raise Stop((got or {}).get("error_description") or f"Spotify said no ({status})")
+    login = {"client": client, "refresh": got.get("refresh_token") or old, "pass": got["access_token"], "until": time.time() + got.get("expires_in", 3600) - 60}
+    keep(login)
+    return login
+
+
+def signed_in():
+    try:
+        with open(FOLDER / "lock", "w") as lock:                 # a sign-in can be renewed only once, so never by two at a time
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            login = json.loads(LOGIN.read_text())
+            if login["until"] < time.time():
+                login = token(login["client"], login["refresh"], grant_type="refresh_token", refresh_token=login["refresh"])
+            return login["pass"]
+    except (OSError, ValueError, KeyError) as e:
+        raise Stop("Not signed in. Run: spotify-like connect", 2) from e
+
+
+def library(method, track, end=""):
+    if not re.fullmatch(r"\w{22}", track):
+        raise Stop("That is not a Spotify song")
+    status, got = ask(method, f"https://api.spotify.com/v1/me/library{end}?uris=" + urllib.parse.quote(f"spotify:track:{track}", safe=""), {"Authorization": "Bearer " + signed_in()})
+    if status not in (200, 201, 204):
+        why = got.get("error") if isinstance(got, dict) else None
+        raise Stop(why["message"] if isinstance(why, dict) and why.get("message") else f"Spotify said no ({status})")
+    return got
+
+
+def connect():
+    print(f"""
+  Two things, once:
+
+  1. On developer.spotify.com/dashboard open your app, then Settings, Edit.
+     Under Redirect URIs add this address and save:
+
+         {BACK}
+
+  2. Copy the Client ID from the same page and paste it here.
+""")
+    client = input("  Client ID: ").strip()
+    if not re.fullmatch(r"[0-9a-f]{32}", client):
+        raise Stop("A Client ID is 32 letters and digits")
+    word, state, got = secrets.token_urlsafe(64), secrets.token_urlsafe(16), {}
+
+    class Page(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            url = urllib.parse.urlparse(self.path); q = dict(urllib.parse.parse_qsl(url.query))
+            mine = url.path == "/callback" and secrets.compare_digest(q.get("state", "").encode(), state.encode())
+            if mine:
+                got.update(q)
+            words = "That page is not here." if not mine else "Done. You can close this page." if "code" in q else "Spotify did not approve it. You can close this page."
+            self.send_response(200 if mine else 404); self.send_header("Content-Type", "text/plain; charset=utf-8"); self.end_headers(); self.wfile.write(words.encode())
+        def log_message(self, *_):
+            pass
+    with http.server.HTTPServer(("127.0.0.1", PORT), Page) as server:
+        server.timeout = 5
+        page = "https://accounts.spotify.com/authorize?" + urllib.parse.urlencode({
+            "client_id": client, "response_type": "code", "redirect_uri": BACK, "state": state, "scope": MAY, "code_challenge_method": "S256",
+            "code_challenge": base64.urlsafe_b64encode(hashlib.sha256(word.encode()).digest()).decode().rstrip("=")})
+        subprocess.Popen(["xdg-open", page], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+        print("\n  Approve it in the browser. Waiting…")
+        end = time.time() + 300
+        while not got and time.time() < end:
+            server.handle_request()
+    if "code" not in got:
+        raise Stop("Spotify did not approve it" if got else "Nothing came back within 5 minutes")
+    token(client, grant_type="authorization_code", code=got["code"], redirect_uri=BACK, code_verifier=word)
+    print("\n  Connected. The heart in the song panel now works.")
+
+
+def main():
+    what, track = (sys.argv[1:] + ["", ""])[:2]
+    if what == "connect":
+        connect()
+    elif what == "has":
+        print("yes" if library("GET", track, "/contains") == [True] else "no")
+    elif what in ("add", "remove"):
+        library("PUT" if what == "add" else "DELETE", track)
+    elif what == "forget":
+        LOGIN.unlink(missing_ok=True); print("Signed out here.")
+    else:
+        print(__doc__)
+
+
+try:
+    main()
+except Stop as e:
+    print(e, file=sys.stderr); sys.exit(e.code)
+except (KeyboardInterrupt, EOFError):
+    sys.exit(1)

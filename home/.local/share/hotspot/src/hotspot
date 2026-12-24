@@ -1,0 +1,266 @@
+#!/usr/bin/env python3
+"""A hotspot beside the Wi-Fi connection, run by hotspot.service. Installed by ~/.local/share/hotspot/install.sh.
+
+    hotspot serve    run it until stopped
+    hotspot clear    take away whatever is left of it (also runs after every stop, however it ended)
+
+The Wi-Fi card can be a client and an access point at the same time as long as both use one channel. So this adds a second, virtual
+interface (ap0) to the card, on the channel of the current Wi-Fi network, and shares the internet connection over it:
+wpa_supplicant is the access point, dnsmasq gives out addresses, nftables translates them. The Wi-Fi connection is left alone.
+If it is lost within a minute and a half of starting, the hotspot switches itself off again.
+
+Name and password: ~/.config/hotspot.json. What it is doing: /run/hotspot/status.json.
+Look-ups of the guests go through safe mode and the game modes like the laptop's own, when those are on.
+"""
+import hashlib
+import json
+import os
+import secrets
+import shutil
+import signal
+import socket
+import struct
+import subprocess
+import sys
+import threading
+import time
+from pathlib import Path
+
+SETTINGS = Path("@HOME@/.config/hotspot.json")
+RUN = Path("/run/hotspot")
+AP, NET = "ap0", "10.77.0"
+TRIAL = 90                                   # seconds in which losing the Wi-Fi connection is blamed on the hotspot
+
+RULES = f"""
+table ip hotspot
+delete table ip hotspot
+table ip hotspot {{
+    chain share {{
+        type nat hook postrouting priority 100; policy accept;
+        ip saddr {NET}.0/24 oifname != "{AP}" masquerade
+    }}
+    chain guests {{
+        type filter hook input priority 0; policy accept;
+        iifname != "{AP}" accept
+        ct state established,related accept
+        meta l4proto icmp accept
+        udp dport {{ 53, 67 }} accept
+        tcp dport 53 accept
+        reject
+    }}
+}}
+"""
+# Docker refuses everything that is passed on unless it is let through here
+DOCKER = (["-i", AP, "-j", "ACCEPT"], ["-o", AP, "-m", "conntrack", "--ctstate", "RELATED,ESTABLISHED", "-j", "ACCEPT"])
+
+
+class Failed(Exception):
+    pass
+
+
+def run(*command, **how):
+    return subprocess.run(command, capture_output=True, text=True, **how)
+
+
+def tell(state, **more):
+    new = RUN / "status.new"
+    new.write_text(json.dumps({"state": state, **more})); new.chmod(0o644); os.replace(new, RUN / "status.json")
+
+
+# ---------- The card, asked through the kernel's own interface (nl80211) ----------
+
+class Card:
+    GET_INTERFACE, NEW_INTERFACE, DEL_INTERFACE, GET_STATION = 5, 7, 8, 17
+    IFINDEX, IFNAME, IFTYPE, MAC, FREQ = 3, 4, 5, 6, 38
+
+    def __init__(self):
+        self.s = socket.socket(socket.AF_NETLINK, socket.SOCK_RAW, 16); self.s.bind((0, 0)); self.s.settimeout(5)
+        reply = self.ask(16, 3, [(2, b"nl80211\0")])
+        self.family = struct.unpack("H", dict(reply[0])[1])[0]
+        self.wifi = next((d.name for d in sorted(Path("/sys/class/net").iterdir()) if (d / "phy80211").exists() and d.name != AP), None)
+        if not self.wifi:
+            raise Failed("There is no Wi-Fi card")
+
+    @staticmethod
+    def attributes(data):
+        i, found = 0, []
+        while i + 4 <= len(data):
+            n, kind = struct.unpack_from("HH", data, i)
+            if n < 4:
+                break
+            found.append((kind & 0x3FFF, data[i + 4:i + n])); i += (n + 3) & ~3
+        return found
+
+    def ask(self, family, command, attributes, dump=False):
+        body = struct.pack("BBH", command, 1, 0) + b"".join(struct.pack("HH", 4 + len(v), t) + v + b"\0" * (-len(v) % 4) for t, v in attributes)
+        self.s.send(struct.pack("IHHII", 16 + len(body), family, 0x301 if dump else 5, 1, 0) + body)
+        found = []
+        while True:
+            data, i = self.s.recv(1 << 18), 0
+            while i < len(data):
+                n, kind = struct.unpack_from("IH", data, i)
+                if kind == 2:                                    # the answer to a request that is not a dump ends with this
+                    code = struct.unpack_from("i", data, i + 16)[0]
+                    if code:
+                        raise OSError(-code, os.strerror(-code))
+                    return found
+                if kind == 3:
+                    return found
+                found.append(self.attributes(data[i + 20:i + n])); i += (n + 3) & ~3
+
+    def index(self, name):
+        return struct.pack("I", socket.if_nametoindex(name))
+
+    def frequency(self):
+        """Of the network the laptop is on, in MHz, or None."""
+        value = dict(self.ask(self.family, self.GET_INTERFACE, [(self.IFINDEX, self.index(self.wifi))])[0]).get(self.FREQ)
+        up = Path(f"/sys/class/net/{self.wifi}/operstate").read_text().strip() == "up"
+        return struct.unpack("I", value)[0] if value and up else None
+
+    def add(self):
+        own = Path(f"/sys/class/net/{self.wifi}/address").read_text().strip()
+        mac = bytes([int(own[:2], 16) | 2]) + bytes.fromhex(own.replace(":", ""))[1:]      # its own address, marked as made up
+        if mac == bytes.fromhex(own.replace(":", "")):
+            mac = mac[:5] + bytes([mac[5] ^ 1])
+        try:
+            self.ask(self.family, self.NEW_INTERFACE, [(self.IFINDEX, self.index(self.wifi)), (self.IFNAME, AP.encode() + b"\0"), (self.IFTYPE, struct.pack("I", 3)), (self.MAC, mac)])
+        except OSError as e:
+            raise Failed(f"The Wi-Fi card refused a second connection ({e.strerror})") from e
+
+    def remove(self):
+        if Path(f"/sys/class/net/{AP}").exists():
+            self.ask(self.family, self.DEL_INTERFACE, [(self.IFINDEX, self.index(AP))])
+
+    def guests(self):
+        return [dict(a)[self.MAC].hex(":") for a in self.ask(self.family, self.GET_STATION, [(self.IFINDEX, self.index(AP))], dump=True)]
+
+    def broadcast(self, name, password, frequency):
+        """Start the access point; returns its process once it can be seen."""
+        conf = RUN / "ap.conf"
+        conf.touch(0o600); conf.chmod(0o600)
+        conf.write_text(access_point(name, password, frequency))
+        p = subprocess.Popen(["stdbuf", "-oL", "wpa_supplicant", "-i", AP, "-D", "nl80211", "-c", str(conf)], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+        ready, lines = threading.Event(), []
+        def read():
+            for line in p.stdout:
+                print(line, end="", flush=True); lines.append(line)
+                if "AP-ENABLED" in line:
+                    ready.set()
+        threading.Thread(target=read, daemon=True).start()
+        for _ in range(150):
+            if ready.wait(0.1):
+                return p
+            if p.poll() is not None:
+                break
+        p.terminate()
+        raise Failed("This Wi-Fi network is on a 5 GHz channel that a hotspot may not use here. Join the 2.4 GHz one and try again"
+                     if frequency > 4000 else "The Wi-Fi card did not start the hotspot")
+
+
+def access_point(name, password, frequency):
+    key = hashlib.pbkdf2_hmac("sha1", password.encode(), name.encode(), 4096, 32).hex()        # so nothing needs quoting
+    return (f"ap_scan=2\nnetwork={{\n    ssid={name.encode().hex()}\n    mode=2\n    frequency={frequency}\n    key_mgmt=WPA-PSK\n    proto=RSN\n"
+            f"    pairwise=CCMP\n    group=CCMP\n    psk={key}\n}}\n")
+
+
+def settings():
+    try:
+        s = json.loads(SETTINGS.read_text()); name, password = s["name"], s["password"]
+    except (OSError, ValueError, KeyError, TypeError):
+        raise Failed("Give the hotspot a name and a password first") from None
+    if not isinstance(name, str) or not 1 <= len(name.encode()) <= 32:
+        raise Failed("The name must be 1 to 32 characters long")
+    if not isinstance(password, str) or not 8 <= len(password) <= 63 or not all(32 <= ord(c) < 127 for c in password):
+        raise Failed("The password must be 8 to 63 plain characters long")
+    return name, password
+
+
+# ---------- Sharing ----------
+
+def share():
+    for command in (["ip", "addr", "add", f"{NET}.1/24", "dev", AP], ["ip", "link", "set", AP, "up"]):
+        r = run(*command)
+        if r.returncode:
+            raise Failed("Could not set up the hotspot's address: " + r.stderr.strip())
+    Path(f"/proc/sys/net/ipv6/conf/{AP}/disable_ipv6").write_text("1")                      # only IPv4 is shared
+    Path("/proc/sys/net/ipv4/ip_forward").write_text("1")
+    if run("nft", "-f", "-", input=RULES).returncode:
+        raise Failed("Could not set up sharing (nftables)")
+    if run("iptables", "-w", "-S", "DOCKER-USER").returncode == 0:
+        for rule in DOCKER:
+            run("iptables", "-w", "-I", "DOCKER-USER", *rule)
+    leases = RUN / "leases"; leases.touch()
+    # Not as the user "dnsmasq": the filters of safe mode and game modes let that one through unfiltered
+    return subprocess.Popen(["dnsmasq", "--conf-file=/dev/null", "--keep-in-foreground", "--pid-file=", "--user=nobody", "--log-facility=-", f"--interface={AP}",
+                             "--except-interface=lo", "--bind-interfaces", f"--dhcp-range={NET}.10,{NET}.200,12h", "--dhcp-authoritative", f"--dhcp-leasefile={leases}",
+                             "--no-hosts", "--resolv-file=/etc/resolv.conf", "--cache-size=1000"])
+
+
+def clear():
+    run("nft", "delete", "table", "ip", "hotspot")
+    if shutil.which("iptables"):
+        for rule in DOCKER:
+            while run("iptables", "-w", "-D", "DOCKER-USER", *rule).returncode == 0:
+                pass
+    try:
+        Card().remove()
+    except (Failed, OSError):
+        pass
+    for f in ("ap.conf", "leases"):
+        (RUN / f).unlink(missing_ok=True)
+
+
+def serve(card=None):
+    tell("starting")
+    helpers = {}
+    try:
+        name, password = settings()
+        clear(); card = card or Card()
+        joined = card.frequency(); frequency = joined or 2437
+        card.add()
+        run("nmcli", "device", "set", AP, "managed", "no")                                   # also in NetworkManager's settings
+        helpers["dns"] = None
+        helpers["ap"] = card.broadcast(name, password, frequency)
+        helpers["dns"] = share()
+        began, lost, moved, again = time.monotonic(), 0, 0, 0
+        while True:
+            if helpers["dns"].poll() is not None:
+                raise Failed("The hotspot's address service stopped")
+            now = card.frequency()
+            lost = 0 if now or not joined else lost + 1
+            if lost * 3 > 20 and time.monotonic() - began < TRIAL + 20:
+                raise Failed("Your Wi-Fi connection dropped, so the hotspot switched itself off")
+            moved = moved + 1 if now and now != frequency else 0
+            if moved >= 2 or helpers["ap"].poll() is not None:                               # the network went to another channel: follow it
+                again += 1
+                if again > 5:
+                    raise Failed("The hotspot kept stopping")
+                if helpers["ap"].poll() is None:
+                    helpers["ap"].terminate(); helpers["ap"].wait(5)
+                frequency, moved = now or frequency, 0
+                helpers["ap"] = card.broadcast(name, password, frequency)
+            names = {m: n for m, n in (line.split()[1:4:2] for line in (RUN / "leases").read_text().splitlines() if len(line.split()) > 3)}
+            tell("on", name=name, band="5 GHz" if frequency > 4000 else "2.4 GHz", guests=[names.get(g, "*").replace("*", "") or "A device" for g in card.guests()])
+            time.sleep(3)
+    except Failed as e:
+        tell("failed", why=str(e)); print("hotspot:", e, file=sys.stderr); code = 1
+    except KeyboardInterrupt:
+        tell("off"); code = 0
+    for p in helpers.values():
+        if p and p.poll() is None:
+            p.terminate()
+    clear()
+    return code
+
+
+if __name__ == "__main__":
+    def stop(*_):
+        raise KeyboardInterrupt
+    signal.signal(signal.SIGTERM, stop)
+    what = sys.argv[1:] or [""]
+    if what[0] == "serve":
+        sys.exit(serve())
+    elif what[0] == "clear":
+        clear()
+    else:
+        print(__doc__)

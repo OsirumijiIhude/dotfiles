@@ -1,0 +1,6 @@
+# Colour for a temperature in °C: blue cool, green, yellow, red hot. Read by cpuinfo and gpuinfo; sets $heat.
+heat() {
+    if   (( $1 <= 35 )); then heat='#5b9dff'; elif (( $1 <= 45 )); then heat='#4dc9e6'; elif (( $1 <= 55 )); then heat='#7bd88f'
+    elif (( $1 <= 65 )); then heat='#c8e06a'; elif (( $1 <= 72 )); then heat='#ffd84d'; elif (( $1 <= 80 )); then heat='#ff9f43'
+    elif (( $1 <= 88 )); then heat='#ff5c4d'; else heat='#ff2a2a'; fi
+}

@@ -1,13 +1,68 @@
-// Waybar config. Standalone: every module is defined here; nothing is included from HyDE.
-// Helper scripts: ~/.config/waybar/scripts and ~/.config/hypr/scripts. Style: style.css (colours in colors.css).
+// Waybar config. Style: style.css (colours in colors.css, from the wallpaper). Helper scripts: scripts/ and ~/.local/bin.
+// Left: the machine, the time. Middle: where you are, and what is playing. Right: the connection, the session.
 {
     "layer": "top",
-    "output": [
-        "*"
-    ],
-    "height": 10,
-    "exclusive": true,
+    "position": "top",
+    "output": ["*"],
+    // Hyprland keeps the strip for the bar (hypr/conf/monitors.lua), so windows never move when the bar restarts.
+    // These three belong together with the 38 px there.
+    "exclusive": false,
+    "height": 38,
+    "margin-top": -38,
+    "spacing": 0,
     "reload_style_on_change": true,
+
+    "modules-left": ["group/pill#machine", "group/pill#time", "custom/privacy"],
+    "modules-center": ["custom/balance", "group/pill#place", "cffi/island", "custom/island-plain"],
+    "modules-right": ["group/pill#link", "group/pill#session", "cffi/parts"],
+
+    "group/pill#machine": {
+        "orientation": "inherit",
+        "modules": ["custom/cpuinfo", "custom/gpuinfo", "memory"]
+    },
+    "group/pill#time": {
+        "orientation": "inherit",
+        "modules": ["custom/caffeine", "clock", "custom/stopwatch"]
+    },
+    "group/pill#place": {
+        "orientation": "inherit",
+        "modules": ["cffi/spaces", "hyprland/window"]
+    },
+    "group/pill#link": {
+        "orientation": "inherit",
+        "modules": ["custom/net", "pulseaudio", "custom/bell", "backlight"]
+    },
+    "group/pill#session": {
+        "orientation": "inherit",
+        "modules": ["custom/claude", "custom/codex", "privacy", "custom/updates", "custom/keybindhint", "tray", "battery", "custom/power"]
+    },
+    "custom/cpuinfo": {
+        "exec": "~/.config/waybar/scripts/cpuinfo",
+        "return-type": "json",
+        "restart-interval": 10,
+        "max-length": 18,
+        "on-click": "kitty --title btop -e btop",
+        "format": "<span alpha='70%'>󰻠</span> {0}",
+        "tooltip": true
+    },
+    "custom/gpuinfo": {
+        "exec": "~/.config/waybar/scripts/gpuinfo",
+        "return-type": "json",
+        "restart-interval": 10,
+        "max-length": 18,
+        "on-click": "kitty --title btop -e btop",
+        "format": "<span alpha='70%'>󰢮</span> {0}",
+        "tooltip": true
+    },
+    "memory": {
+        "interval": 10,
+        "max-length": 14,
+        "format": "<span alpha='70%'>󰍛</span> {used:.1f}G",
+        "format-alt": "{percentage}%",
+        "format-alt-click": "click-right",
+        "on-click": "kitty --title btop -e btop",
+        "tooltip-format": "Memory: {percentage}% used\n{used:0.1f} of {total:0.1f} GB, {avail:0.1f} GB free\nSwap: {swapUsed:0.1f} of {swapTotal:0.1f} GB"
+    },
     "custom/caffeine": {
         "exec": "caffeine",
         "return-type": "json",
@@ -17,31 +72,11 @@
         "tooltip": true,
         "on-click": "caffeine toggle"
     },
-    "custom/gamemode": {
-        "exec": "game-mode",
-        "return-type": "json",
-        "interval": 10,
-        "signal": 13,
-        "escape": false,
-        "tooltip": true,
-        "on-click": "game-mode click",
-        "on-click-right": "game-mode menu"
-    },
-    "custom/privacy": {
-        "exec": "privacy-dot",
-        "return-type": "json",
-        "interval": 5,
-        "signal": 9,
-        "escape": false,
-        "tooltip": true,
-        "on-click": "kitty --class privacy-report --title 'Privacy report' -e privacy-report"
-    },
     // Keep the seconds (%S) in both formats: ~/.local/bin/waybar-watch takes a bar that does not change for a frozen one.
     "clock": {
         "interval": 1,
-        "format": "{:%H:%M:%S  󰃭 %a %d %b %Y}",
-        "format-alt": "{:%H:%M:%S}",
-        "rotate": 0,
+        "format": "{:%H:%M:%S <span alpha='65%%'>%a %d %b</span>}",
+        "format-alt": "{:%H:%M:%S <span alpha='65%%'>%A %d %B %Y, week %V</span>}",
         "tooltip-format": "<span>{calendar}</span>",
         "calendar": {
             "mode": "month",
@@ -62,104 +97,133 @@
             "on-scroll-down": "shift_down"
         }
     },
-    "modules-left": [
-        "group/pill#left1",
-        "group/pill#left2",
-        "custom/privacy"
-    ],
-    "group/pill#left1": {
-        "orientation": "inherit",
-        "modules": [
-            "custom/cpuicon",
-            "cpu",
-            "custom/cpuinfo",
-            "custom/gpuicon",
-            "custom/gpuinfo",
-            "memory"
-        ]
-    },
-    "group/pill#left2": {
-        "orientation": "inherit",
-        "modules": [
-            "custom/caffeine",
-            "clock",
-            "custom/stopwatch"
-        ]
-    },
-    "modules-center": [
-        "group/pill#center",
-        "custom/island",
-        "custom/island-prev",
-        "custom/island-toggle",
-        "custom/island-next"
-    ],
-    "group/pill#center": {
-        "orientation": "inherit",
-        "modules": [
-            "hyprland/workspaces",
-            "hyprland/window"
-        ]
-    },
-    "modules-right": [
-        "group/pill#right1",
-        "group/pill#right2"
-    ],
-    "group/pill#right1": {
-        "orientation": "inherit",
-        "modules": [
-            "backlight",
-            "network",
-            "pulseaudio",
-            "pulseaudio#microphone",
-            "custom/updates",
-            "custom/keybindhint"
-        ]
-    },
-    "group/pill#right2": {
-        "orientation": "inherit",
-        "modules": [
-            "privacy",
-            "tray",
-            "custom/gamemode",
-            "battery",
-            "custom/power"
-        ]
-    },
-    "custom/island": {
-        "exec": "waybar-island",
+    "custom/stopwatch": {
+        "exec": "~/.config/waybar/scripts/stopwatch",
         "return-type": "json",
+        "restart-interval": 10,
+        "tooltip": true,
+        "on-click": "~/.config/waybar/scripts/stopwatch toggle",
+        "on-click-right": "~/.config/waybar/scripts/stopwatch reset",
+        "on-scroll-up": "~/.config/waybar/scripts/stopwatch up",
+        "on-scroll-down": "~/.config/waybar/scripts/stopwatch down"
+    },
+    "custom/privacy": {
+        "exec": "privacy-dot",
+        "return-type": "json",
+        "interval": 5,
+        "signal": 9,
         "escape": false,
-        "restart-interval": 3,
+        "tooltip": true,
+        "on-click": "kitty --class privacy-report --title 'Privacy report' -e privacy-report"
+    },
+    "hyprland/window": {
+        "format": "{class}\u001f{title}",
+        "separate-outputs": true,
+        "rewrite": {
+            "(?:spotify)\u001f(.*?) - (.*)": "$2 - $1",
+            "[^\u001f]*\u001f(.*)": "$1",
+            "(.*)@archlinux:(.*)": "$1 ",
+            "(.*) — Mozilla Firefox": "$1 ",
+            "(.*)Mozilla Firefox": "Firefox ",
+            "(.*) - Visual Studio Code": "$1 ",
+            "(.*)Visual Studio Code": "Code ",
+            "(.*) - Code - OSS": "$1 ",
+            "(.*)Code - OSS": "Code ",
+            "(.*) — Dolphin": "$1 ",
+            "(.*)Steam": "Steam ",
+            "(.*) - Discord": "$1 ",
+            "(.*)Netflix": "Netflix ",
+            "(.*) — Google chrome": "$1 ",
+            "(.*)Google chrome": "Google chrome ",
+            "(.*) — Github": "$1 ",
+            "(.*)Github": "Github "
+        },
+        "max-length": 26,
+        "fallback": "Empty desktop",
+        "icon": true,
+        "icon-size": 16
+    },
+    // The media island: a native widget, see ~/.local/share/waybar-island/island.c. The path is relative to the home folder.
+    "cffi/island": {
+        "module_path": ".local/lib/waybar/island.so"
+    },
+    // Only shows something if that widget is not built, or was switched off because the bar kept dying (waybar-start).
+    "custom/island-plain": {
+        "exec": "waybar-island plain",
+        "return-type": "json",
         "hide-empty-text": true,
-        "tooltip": true,
-        "on-click": "waybar-island focus",
-        "on-click-middle": "waybar-island do play-pause",
-        "on-scroll-up": "waybar-island do previous",
-        "on-scroll-down": "waybar-island do next"
+        "max-length": 50,
+        "on-click": "waybar-island do toggle"
     },
-    "custom/island-prev": {
-        "exec": "waybar-island button prev",
+    // What is left of the Claude and Codex usage limits (~/.local/bin/ai-usage fetches them; hidden without it).
+    "custom/claude": {
+        "exec": "~/.config/waybar/scripts/limits claude",
         "return-type": "json",
-        "interval": "once",
-        "signal": 14,
-        "tooltip": true,
-        "on-click": "waybar-island do previous"
+        "max-length": 12,
+        "interval": 60
     },
-    "custom/island-toggle": {
-        "exec": "waybar-island button toggle",
+    "custom/codex": {
+        "exec": "~/.config/waybar/scripts/limits codex",
         "return-type": "json",
-        "interval": "once",
-        "signal": 14,
-        "tooltip": true,
-        "on-click": "waybar-island do play-pause"
+        "max-length": 12,
+        "interval": 60
     },
-    "custom/island-next": {
-        "exec": "waybar-island button next",
+    "custom/net": {
+        "exec": "~/.config/waybar/scripts/net",
         "return-type": "json",
+        "restart-interval": 5,
+        "max-length": 30,
+        "tooltip": false
+    },
+    // Native parts, see ~/.local/share/waybar-island/bar.c: three workspace slots, graphs behind the readings, and the panels
+    // that open under the network, sound and brightness (drawn by ~/.local/bin/bar-panels).
+    "cffi/spaces": {
+        "module_path": ".local/lib/waybar/bar.so",
+        "what": "spaces"
+    },
+    // The latest notifications, in a panel (bar-panels). With "do not disturb" on it is crossed out.
+    "custom/bell": {
+        "exec": "[ $(dunstctl is-paused 2>/dev/null)x = truex ] && echo 󰂛 || echo 󰂚",
         "interval": "once",
-        "signal": 14,
-        "tooltip": true,
-        "on-click": "waybar-island do next"
+        "signal": 11,
+        "tooltip": false
+    },
+    // Nothing to see: as wide as the song on the other side, so the workspaces stand exactly in the middle of the screen.
+    "custom/balance": {
+        "format": " ",
+        "tooltip": false
+    },
+    "cffi/parts": {
+        "module_path": ".local/lib/waybar/bar.so",
+        "what": "parts",
+        "graphs": ["custom-cpuinfo", "custom-gpuinfo", "memory"],
+        "panels": { "island": "music", "custom-net": "network", "pulseaudio": "sound", "backlight": "screen", "battery": "battery", "custom-bell": "alerts" }
+    },
+    "pulseaudio": {
+        "max-length": 14,
+        "format": "<span alpha='70%'>{icon}</span>{format_source}",
+        "format-source": "",
+        "format-source-muted": " 󰍭",
+        "tooltip": false,
+        "format-muted": "<span alpha='70%'>󰝟</span>{format_source}",
+        "on-click-middle": "~/.config/hypr/scripts/volume mute",
+        "on-scroll-up": "~/.config/hypr/scripts/volume up",
+        "on-scroll-down": "~/.config/hypr/scripts/volume down",
+        "tooltip-format": "{desc}: {volume}%",
+        "scroll-step": 5,
+        "format-icons": {
+            "headphone": "󰋋",
+            "headset": "󰋋",
+            "default": ["󰕿", "󰖀", "󰕾"]
+        }
+    },
+    "backlight": {
+        "format": "<span alpha='70%'>{icon}</span>",
+        "format-icons": ["󰃛", "󰃞", "󰃠"],
+        "on-scroll-up": "~/.config/hypr/scripts/brightness up",
+        "on-scroll-down": "~/.config/hypr/scripts/brightness down",
+        "tooltip": false,
+        "tooltip-format": "Screen brightness {percent}% (scroll to change)"
     },
     // Only screen sharing here: the microphone and camera have their own pill beside the clock (custom/privacy).
     "privacy": {
@@ -168,229 +232,39 @@
             { "type": "screenshare" }
         ]
     },
-    "tray": {
-        "icon-size": 16,
-        "spacing": 6,
-        "icon-size-multiplier": 1.6
-    },
-    "position": "top",
-    "backlight": {
-        "rotate": 0,
-        "format": "{icon} {percent}%",
-        "format-icons": [
-            "",
-            "",
-            "",
-            "",
-            "",
-            "",
-            "",
-            "",
-            ""
-        ],
-        "on-scroll-up": "~/.config/hypr/scripts/brightness up",
-        "on-scroll-down": "~/.config/hypr/scripts/brightness down",
-        "min-length": 6,
-        "tooltip": true,
-        "tooltip-format": "Backlight level: {icon} {percent}%"
-    },
-    "battery": {
-        "states": {},
-        "format": "{icon} {capacity}%",
-        "rotate": 0,
-        "format-charging": " {capacity}%",
-        "format-plugged": " {capacity}%",
-        "format-alt": "{time} {icon}",
-        "format-icons": [
-            "󰂎",
-            "󰁺",
-            "󰁻",
-            "󰁼",
-            "󰁽",
-            "󰁾",
-            "󰁿",
-            "󰂀",
-            "󰂁",
-            "󰂂",
-            "󰁹"
-        ]
-    },
-    "cpu": {
-        "interval": 5,
-        "format": "{usage}%",
-        "rotate": 0,
-        "format-alt": "{icon0}{icon1}{icon2}{icon3}{icon4}{icon5}{icon6}{icon7}{icon8}{icon9}{icon10}{icon11}{icon12}{icon13}{icon14}{icon15}",
-        "format-icons": [
-            "▁",
-            "▂",
-            "▃",
-            "▄",
-            "▅",
-            "▆",
-            "▇",
-            "█"
-        ]
-    },
-    "custom/cpuinfo": {
-        "exec": "~/.config/waybar/scripts/cpuinfo",
-        "return-type": "json",
-        "format": "{0}",
-        "rotate": 0,
-        "interval": 5,
-        "tooltip": true,
-        "max-length": 1000
-    },
-    "custom/gpuinfo": {
-        "exec": "~/.config/waybar/scripts/gpuinfo",
-        "return-type": "json",
-        "format": "{0}",
-        "rotate": 0,
-        "interval": 5,
-        "tooltip": true,
-        "max-length": 1000
-    },
-    "custom/keybindhint": {
-        "format": " ",
-        "tooltip-format": "  Keybinds",
-        "rotate": 0,
-        "on-click": "~/.config/hypr/scripts/keys"
-    },
-    "custom/power": {
-        "format": "{0}",
-        "rotate": 0,
-        "tooltip": true,
-        "tooltip-format": " Logout menu",
-        "on-click": "~/.config/hypr/scripts/powermenu",
-        "interval": 86400
-    },
     "custom/updates": {
         "exec": "~/.config/waybar/scripts/updates",
         "return-type": "json",
         "format": "{0}",
-        "rotate": 0,
         "on-click": "~/.config/waybar/scripts/updates install",
         "interval": 3600,
         "tooltip": true,
         "signal": 20
     },
-    "custom/cpuicon": {
-        "format": "󰍛",
-        "tooltip": false
+    "custom/keybindhint": {
+        "format": "󰋖",
+        "tooltip-format": "Show every key binding (Super + /)",
+        "on-click": "~/.config/hypr/scripts/keys"
     },
-    "custom/gpuicon": {
-        "format": "󰢮",
-        "tooltip": false
+    "tray": {
+        "icon-size": 15,
+        "ignore-list": ["nm-applet", "nm_applet", "blueman", "Blueman"],
+        "spacing": 8,
+        "icon-size-multiplier": 1.6
     },
-    "custom/stopwatch": {
-        "exec": "~/.config/waybar/scripts/stopwatch",
-        "return-type": "json",
-        "interval": 1,
-        "signal": 15,
+    "battery": {
+        "max-length": 14,
+        "format": "{icon} {capacity}%",
+        "format-charging": "󰂄 {capacity}%",
+        "format-plugged": "󰂄 {capacity}%",
+        "format-icons": ["󰂎", "󰁻", "󰁾", "󰁹"],
+        "states": { "warning": 25, "critical": 10 }
+    },
+    "custom/power": {
+        "format": "󰐥",
         "tooltip": true,
-        "on-click": "~/.config/waybar/scripts/stopwatch toggle",
-        "on-click-right": "~/.config/waybar/scripts/stopwatch reset",
-        "on-scroll-up": "~/.config/waybar/scripts/stopwatch up",
-        "on-scroll-down": "~/.config/waybar/scripts/stopwatch down"
-    },
-    "hyprland/window": {
-        "format": "  {0}",
-        "rotate": 0,
-        "separate-outputs": true,
-        "rewrite": {
-            "(.*)@archlinux:(.*)": "$1  ",
-            "(.*) — Mozilla Firefox": "$1 󰈹 ",
-            "(.*)Mozilla Firefox": "Firefox 󰈹 ",
-            "(.*) - Visual Studio Code": "$1 󰨞 ",
-            "(.*)Visual Studio Code": "Code 󰨞 ",
-            "(.*) - Code - OSS": "$1 󰨞 ",
-            "(.*)Code - OSS": "Code 󰨞 ",
-            "(.*) — Dolphin": "$1 󰉋 ",
-            "(.*)Spotify": "Spotify 󰓇 ",
-            "(.*)Steam": "Steam 󰓓 ",
-            "(.*) - Discord": "$1  ",
-            "(.*)Netflix": "Netflix 󰝆 ",
-            "(.*) — Google chrome": "$1  ",
-            "(.*)Google chrome": "Google chrome  ",
-            "(.*) — Github": "$1  ",
-            "(.*)Github": "Github  ",
-            "(.*)Spotify Free": "Spotify 󰓇 ",
-            "(.*)Spotify Premiun": "Spotify 󰓇 "
-        },
-        "max-length": 28
-    },
-    "hyprland/workspaces": {
-        "all-outputs": true,
-        "active-only": false,
-        "on-click": "activate",
-        "disable-scroll": false,
-        "on-scroll-up": "hyprctl dispatch 'hl.dsp.focus({ workspace = \"r-1\" })'",
-        "on-scroll-down": "hyprctl dispatch 'hl.dsp.focus({ workspace = \"r+1\" })'",
-        "persistent-workspaces": {}
-    },
-    "memory": {
-        "states": {
-            "c": 90,
-            "h": 60,
-            "m": 30
-        },
-        "interval": 30,
-        "format": "󰾆 {used:0.2f}GB",
-        "rotate": 0,
-        "format-m": "󰾅 {used:0.2f}GB",
-        "format-h": "󰓅 {used:0.2f}GB",
-        "format-c": " {used:0.2f}GB",
-        "format-alt": "󰾆 {percentage}%",
-        "max-length": 12,
-        "tooltip": true,
-        "tooltip-format": "󰾆 Memory usage: {percentage}%\n Used: {used:0.2f}GB / {total:0.2f}GB\n Available: {avail:0.2f}GB\n Swap used: {swapUsed:0.2f}GB / {swapTotal:0.2f}GB ({swapPercentage}%)"
-    },
-    "network": {
-        "tooltip": true,
-        "format-wifi": "<span foreground='#99ffdd'> {bandwidthDownBytes}</span> <span foreground='#ffcc66'> {bandwidthUpBytes}</span>",
-        "rotate": 0,
-        "format-ethernet": "󰈀 <span foreground='#99ffdd'> {bandwidthDownBytes}</span> <span foreground='#ffcc66'> {bandwidthUpBytes}</span>",
-        "tooltip-format": "Network: <big><b>{essid}</b></big>\nSignal strength: <b>{signaldBm}dBm ({signalStrength}%)</b>\nFrequency: <b>{frequency}MHz</b>\nInterface: <b>{ifname}</b>\nIP: <b>{ipaddr}/{cidr}</b>\nGateway: <b>{gwaddr}</b>\nNetmask: <b>{netmask}</b>",
-        "format-linked": "󰈀 {ifname} (No IP)",
-        "format-disconnected": "󰖪 ",
-        "tooltip-format-disconnected": "Disconnected",
-        "format-alt": " ",
-        "interval": 2
-    },
-    "pulseaudio#microphone": {
-        "format": "{format_source}",
-        "rotate": 0,
-        "format-source": "",
-        "format-source-muted": "",
-        "on-click": "pavucontrol -t 4",
-        "on-click-middle": "~/.config/hypr/scripts/volume mic-mute",
-        "on-scroll-up": "wpctl set-volume @DEFAULT_AUDIO_SOURCE@ 5%+",
-        "on-scroll-down": "wpctl set-volume @DEFAULT_AUDIO_SOURCE@ 5%-",
-        "tooltip-format": "{format_source} {source_desc} // {source_volume}%",
-        "scroll-step": 5
-    },
-    "pulseaudio": {
-        "format": "{icon} {volume}",
-        "rotate": 0,
-        "format-muted": "婢",
-        "on-click": "pavucontrol -t 3",
-        "on-click-right": "pavucontrol -t 3",
-        "on-click-middle": "~/.config/hypr/scripts/volume mute",
-        "on-scroll-up": "~/.config/hypr/scripts/volume up",
-        "on-scroll-down": "~/.config/hypr/scripts/volume down",
-        "tooltip-format": "{icon} {desc} // {volume}%",
-        "scroll-step": 5,
-        "format-icons": {
-            "headphone": "",
-            "hands-free": "",
-            "headset": "",
-            "phone": "",
-            "portable": "",
-            "car": "",
-            "default": [
-                "",
-                "",
-                ""
-            ]
-        }
+        "tooltip-format": "Lock, log out, restart, shut down",
+        "on-click": "~/.config/hypr/scripts/powermenu",
+        "interval": 86400
     }
 }

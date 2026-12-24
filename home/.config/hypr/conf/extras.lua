@@ -33,13 +33,7 @@ bind(mod .. " + period", run("pkill -x rofi || " .. s .. "menu calc"),  "Calcula
 -- game:  zen plus no blur, no animations, notifications paused   (Super+Alt+G)
 -- saver: no blur and no animations; switched on by scripts/battery-watch when the battery is low
 -- Leaving a mode re-applies conf/look.lua, so the normal look is defined in one place only.
-modes = modes or { zen = false, game = false, saver = false, bar_hidden = false }
-
-local function show_bar(want)
-    if modes.bar_hidden == (not want) then return end
-    hl.exec_cmd("pkill -SIGUSR1 waybar")
-    modes.bar_hidden = not want
-end
+modes = modes or { zen = false, game = false, saver = false, took_bar = false }
 
 function modes.apply()
     dofile(cfg.dir .. "conf/look.lua")
@@ -52,7 +46,13 @@ function modes.apply()
             decoration = { rounding = 0, active_opacity = 1, inactive_opacity = 1 },
         })
     end
-    show_bar(not (modes.zen or modes.game))
+    -- hide the bar for these modes, and bring back only a bar that a mode hid (conf/monitors.lua)
+    local clear = modes.zen or modes.game
+    if clear and bar.shown then
+        bar.show(false); modes.took_bar = true
+    elseif not clear and modes.took_bar then
+        bar.show(true); modes.took_bar = false
+    end
     hl.exec_cmd("dunstctl set-paused " .. (modes.game and "true" or "false"))
 end
 

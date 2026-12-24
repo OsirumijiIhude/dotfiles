@@ -1,34 +1,31 @@
 #!/usr/bin/env python3
-"""
-Media island for Waybar, in the middle of the bar, a bit like the iPhone's Dynamic Island.
+"""What is playing, for the media island in the middle of the bar.
 
-While anything plays (rmpc/mpd, YouTube Music in Firefox or Chrome, mpv, ...) it sits to the right
-of the window name: a small moving waveform, the song and its artists, the line of the lyrics being
-sung right now, and previous / play-pause / next buttons. Paused, it shrinks back beside the
-workspaces. The colours of the album art tint the island and the bar. When nothing is playing or
-paused, it disappears and the bar goes back to its usual colours.
+The island itself is a native widget (~/.local/share/waybar-island/island.c, built by waybar-start). It runs `waybar-island feed`
+and reads one line of JSON from it whenever something changes: the song, its cover and the cover's most vivid colour, the
+position, and the lyrics with their timings. It writes back what you click. Nothing is polled: players announce their
+changes on the message bus.
 
-Lyrics come from the .lrc files next to the songs in ~/Music (see ~/.local/bin/music-lyrics), or
-for anything else (YouTube Music in a browser) from LRCLIB, kept in ~/.cache/waybar-island/lyrics.
-Only lyrics with real timings are shown.
+Everything is looked for on this laptop first. Covers, lyrics and details of Spotify's songs are in Spotify's own page cache
+(only read, never changed). Lyrics are also in the .lrc files next to the songs in ~/Music (see ~/.local/bin/music-lyrics).
+What is not there comes from the internet once and is kept in ~/.cache/waybar-island. If the connection fails it is tried again.
+Only lyrics with real timings are used.
 
-    waybar-island              the island itself (Waybar runs this and reads what it prints)
-    waybar-island button NAME  one button: prev, toggle or next (redrawn on signal 14)
-    waybar-island do ACTION    previous / play-pause / next, on the player the island shows
-    waybar-island focus        jump to the window of the player the island shows
+~/.config/waybar-island/blocked.json lists artists and songs that must never play: they are skipped as soon as they start.
 
-Set up in ~/.config/waybar/modules/island.jsonc, styled in ~/.config/waybar/user-style.css.
-The artwork colours go in ~/.config/waybar/island-theme.css.
+    waybar-island feed     for the widget
+    waybar-island plain    title and artist as text for Waybar, only if the widget is not built or was switched off
+    waybar-island do ACTION    toggle, next, previous, focus, or seek SECONDS, on the player the island shows
 """
 
 import colorsys
+import compression.zstd
+import gzip
 import hashlib
-import html
 import json
-import bisect
-import math
 import os
 import re
+import struct
 import subprocess
 import sys
 import threading
@@ -38,79 +35,101 @@ import urllib.parse
 import urllib.request
 from pathlib import Path
 
-WIDTH = 30                 # characters of song text shown; longer ones scroll inside this window
-WIDTH_WITH_LYRICS = 20     # ... and while lyrics show beside it
-LYRICS_WIDTH = 30          # at most this many characters of lyrics (the space fits the song's longest line)
-BARS = 5                   # waveform bars
-FPS = 10
-SIGNAL = 14                # Waybar redraws the buttons on SIGRTMIN+14
+import gi
+gi.require_version("Gio", "2.0")
+from gi.repository import Gio, GLib
 
 HOME = Path.home()
-WAYBAR = HOME / ".config/waybar"
-THEME = WAYBAR / "island-theme.css"
-USER_STYLE = WAYBAR / "user-style.css"
 CACHE = HOME / ".cache/waybar-island"
-STATE = Path(os.environ.get("XDG_RUNTIME_DIR", "/tmp")) / "waybar-island.json"
+COVERS = CACHE / "covers"
+KEEP_COVERS = 200
 MUSIC = HOME / "Music"
+SPOTIFY = HOME / ".cache/spotify/Browser/Cache/Cache_Data"
+BLOCKED = HOME / ".config/waybar-island/blocked.json"
+WIDGET = HOME / ".local/lib/waybar/island.so"
 
-NEUTRAL_THEME = """/* Colours for the media island, written by ~/.local/bin/waybar-island.
-   Nothing is playing, so the bar keeps its usual colours. */
-@define-color island-accent @main-fg;
-@define-color island-on-accent @main-bg;
-@define-color island-bg @main-bg;
-"""
+PAUSED_FOR = 180           # seconds a paused song stays on the bar
+JUMP = 1.2                 # a position further off than this is a real jump, not a late report
+EARLY = 0.2                # lyrics come this much early: it feels right on time
+
+NAME, PATH, PLAYER = "org.mpris.MediaPlayer2", "/org/mpris/MediaPlayer2", "org.mpris.MediaPlayer2.Player"
 
 
-def run(*args, timeout=2):
+RETRY = (0, 3, 10, 30, 90, 300)      # seconds before each try: the connection may be slow, or not there yet
+
+
+class Offline(Exception):
+    """Could not be asked now; worth trying again."""
+
+
+# ---------- What Spotify keeps on this laptop ----------
+
+def from_spotify(address):
+    """The answer Spotify's app got from this address, if it still has it. The format is Chromium's "simple cache": a file named
+    after the address holds a header, the address, the content, and what the server said about it."""
+    key = f"1/0/_dk_https://spotify.com https://spotify.com {address}".encode()
+    return cache_file(SPOTIFY / f"{int.from_bytes(hashlib.sha1(key).digest()[:8], 'little'):016x}_0")
+
+
+def cache_file(path):
+    end_mark, size = 0xF4FA6F45970D41D8, 24
     try:
-        return subprocess.run(args, capture_output=True, text=True, timeout=timeout).stdout
-    except (subprocess.SubprocessError, OSError):
-        return ""
-
-
-# ---------- Which player to show ----------
-
-SEP = "\x1f"
-FIELDS = ["instance", "status", "title", "artist", "album", "art", "length", "position"]
-FORMAT = SEP.join("{{%s}}" % f for f in
-                  ["playerInstance", "status", "xesam:title", "xesam:artist", "xesam:album", "mpris:artUrl",
-                   "mpris:length", "position"])
-
-
-def players_by_recency():
-    """Player names, most recently active first (playerctld keeps this list)."""
-    out = run("busctl", "--user", "get-property", "org.mpris.MediaPlayer2.playerctld",
-              "/org/mpris/MediaPlayer2", "com.github.altdesktop.playerctld", "PlayerNames")
-    return [w.strip('"').replace("org.mpris.MediaPlayer2.", "") for w in out.split()[2:]]
-
-
-def pick_player():
-    """The player to show: the most recent one that's playing, otherwise the most recent paused one.
-    Stopped players (an idle browser tab) never hide one that's paused."""
-    players = []
-    for line in run("playerctl", "-a", "metadata", "--format", FORMAT).splitlines():
-        parts = line.split(SEP)
-        if len(parts) == len(FIELDS):
-            player = dict(zip(FIELDS, parts))
-            if player["status"] in ("Playing", "Paused") and player["title"].strip():
-                players.append(player)
-    if not players:
+        data = path.read_bytes()
+        mark, flags, _, said_size = struct.unpack_from("<QIII", data, len(data) - size)
+        said_at = len(data) - size - (32 if flags & 2 else 0) - said_size
+        if mark != end_mark or struct.unpack_from("<Q", data, said_at - size)[0] != end_mark:
+            return None
+        said = data[said_at:said_at + said_size].lower()
+        content = data[size + struct.unpack_from("<I", data, 12)[0]:said_at - size]
+        if not re.search(rb"http/[\d.]+ 200", said):
+            return None
+        packed = re.search(rb"content-encoding:\s*(\w+)", said)
+        unpack = {b"gzip": gzip.decompress, b"zstd": compression.zstd.decompress}.get(packed and packed[1], bytes)
+        return unpack(content)
+    except (OSError, ValueError, struct.error, EOFError, compression.zstd.ZstdError):
         return None
-    order = players_by_recency()
-    rank = lambda p: order.index(p["instance"]) if p["instance"] in order else len(order)
-    players.sort(key=lambda p: (p["status"] != "Playing", rank(p)))
-    return players[0]
 
+
+def track_id(meta):
+    found = re.search(r"open\.spotify\.com/track/(\w{22})", str(meta.get("xesam:url", "")))
+    return found and found[1]
+
+
+def spotify_lyrics(track, art):
+    """Lyrics that Spotify has shown before, as .lrc text."""
+    end = "?format=json&vocalRemoval=false&market=from_token"
+    start = f"https://spclient.wg.spotify.com/color-lyrics/v2/track/{track}"
+    forms = (art, "spotify:image:" + art.rsplit("/", 1)[-1])
+    data = next(filter(None, (from_spotify(f"{start}/image/{urllib.parse.quote(a, safe='')}{end}") for a in forms)), None)
+    if not data:                                             # opened from another page: the address then has another picture in it
+        for path in SPOTIFY.glob("*_0"):
+            try:
+                with path.open("rb") as f:
+                    if start.encode() in f.read(400):
+                        data = cache_file(path)
+            except OSError:
+                pass
+            if data:
+                break
+    try:
+        lyrics = json.loads(data)["lyrics"]
+        if lyrics["syncType"] != "LINE_SYNCED":
+            return None
+        stamp = lambda ms: f"[{ms // 60000:02d}:{ms % 60000 / 1000:05.2f}]"
+        return "\n".join(stamp(int(line["startTimeMs"])) + line["words"].replace("♪", "").strip() for line in lyrics["lines"])
+    except (TypeError, ValueError, KeyError):
+        return None
+
+
+# ---------- Artwork ----------
 
 def clean_artist(artist):
     # YouTube's auto-generated channels are called "Artist - Topic"
     return artist.removesuffix(" - Topic").strip()
 
 
-# ---------- Colours from the album art ----------
-
 def art_file(url):
-    """A local copy of the artwork, or None. Web artwork is downloaded once and kept in ~/.cache."""
+    """A local copy of the artwork, or None if there is none. Web artwork is kept in ~/.cache."""
     if not url:
         return None
     if url.startswith("file://"):
@@ -120,23 +139,33 @@ def art_file(url):
         CACHE.mkdir(parents=True, exist_ok=True)
         path = CACHE / hashlib.sha1(url.encode()).hexdigest()
         if not path.exists():
-            try:
-                request = urllib.request.Request(url, headers={"User-Agent": "waybar-island"})
-                with urllib.request.urlopen(request, timeout=6) as response:
-                    path.write_bytes(response.read(5_000_000))
-            except OSError:
-                return None
+            data = None
+            album = re.fullmatch(r"https://i\.scdn\.co/image/ab67616d0000\w{4}(\w{24})", url)
+            for kind in ("b273", "aa54", "1e02", "e1a3") if album else ():      # the same cover, 640 or 300 pixels wide
+                data = data or from_spotify(f"https://i.scdn.co/image/ab67616d0000{kind}{album[1]}")
+            if not data:
+                try:
+                    request = urllib.request.Request(url, headers={"User-Agent": "waybar-island"})
+                    with urllib.request.urlopen(request, timeout=20) as response:
+                        data = response.read(5_000_000)
+                except urllib.error.HTTPError as e:
+                    if e.code in (404, 410):
+                        return None
+                    raise Offline from e
+                except OSError as e:
+                    raise Offline from e
+            part = path.with_suffix(".part")
+            part.write_bytes(data); os.replace(part, path)
         return path
     return None
 
 
-def accent_from(path):
-    """The most vivid colour in the artwork, made light enough to read on the dark bar."""
+def accent_from(cover):
+    """The most vivid colour in a cover (see cover_from), made light enough to read on the dark bar."""
     try:
         from PIL import Image
-        with Image.open(path) as image:
-            small = image.convert("RGB").resize((48, 48))
-            pixels = list(small.get_flattened_data() if hasattr(small, "get_flattened_data") else small.getdata())
+        small = Image.frombytes("RGB", (256, 256), cover.read_bytes()).resize((48, 48)).tobytes()
+        pixels = list(zip(small[0::3], small[1::3], small[2::3]))
     except Exception:
         return None
     buckets = {}
@@ -159,22 +188,23 @@ def accent_from(path):
     return "#%02x%02x%02x" % (round(r * 255), round(g * 255), round(b * 255))
 
 
-def tint(hex_colour, towards_white):
-    r, g, b = (int(hex_colour[i:i + 2], 16) for i in (1, 3, 5))
-    mix = lambda c: round(c + (255 - c) * towards_white)
-    return "#%02x%02x%02x" % (mix(r), mix(g), mix(b))
-
-
-
-
-def write_theme():
-    """The bar keeps its own colours; the song's colours are in the island's text. Changing the stylesheet on every
-    play and pause made the whole bar restyle itself."""
+def cover_from(path):
+    """The artwork as plain pixels (256 x 256, RGB): the widget reads them directly. Opening a picture file in the bar itself would
+    start a sandboxed helper program and wait for it."""
     try:
-        if not THEME.exists() or THEME.read_text() != NEUTRAL_THEME:
-            THEME.write_text(NEUTRAL_THEME)
-    except OSError:
-        pass
+        from PIL import Image, ImageOps
+        data = path.read_bytes()
+        out = COVERS / f"{hashlib.sha1(data).hexdigest()}.rgb"
+        if not out.exists():
+            COVERS.mkdir(parents=True, exist_ok=True)
+            for old in sorted(COVERS.glob("*.rgb"), key=lambda p: p.stat().st_mtime)[:-KEEP_COVERS]:
+                old.unlink()
+            with Image.open(path) as image:
+                Path(str(out) + ".part").write_bytes(ImageOps.fit(image.convert("RGB"), (256, 256), Image.LANCZOS).tobytes())
+            os.replace(str(out) + ".part", out)
+        return out
+    except Exception:
+        return None
 
 
 # ---------- Lyrics ----------
@@ -229,270 +259,417 @@ def local_lyrics(artist, title, length):
     return best
 
 
-def online_lyrics(artist, title, length):
-    """Timed lyrics from LRCLIB, saved in ~/.cache so each song is only looked up once."""
+def kept_lyrics(artist, title, length):
+    """Where the lyrics of this song are kept, once found."""
     folder = CACHE / "lyrics"
     folder.mkdir(parents=True, exist_ok=True)
-    key = hashlib.sha1(f"{plain(artist)}|{plain(title)}|{round(length / 5)}".encode()).hexdigest()
-    saved, none = folder / f"{key}.lrc", folder / f"{key}.none"
-    if saved.exists():
-        return saved.read_text()
+    return folder / f"{hashlib.sha1(f'{plain(artist)}|{plain(title)}|{round(length / 5)}'.encode()).hexdigest()}.lrc"
+
+
+def online_lyrics(artist, title, length, saved):
+    """Timed lyrics from LRCLIB. A song it does not have is asked for again after a week."""
+    none = saved.with_suffix(".unknown")
     if none.exists() and time.time() - none.stat().st_mtime < 7 * 24 * 3600:
         return None
-    query = {"artist_name": artist, "track_name": plain(title) or title}
-    if length:
-        query["duration"] = round(length)
-    try:
-        request = urllib.request.Request("https://lrclib.net/api/get?" + urllib.parse.urlencode(query),
+    def ask(what, **query):
+        request = urllib.request.Request(f"https://lrclib.net/api/{what}?" + urllib.parse.urlencode(query),
                                          headers={"User-Agent": "waybar-island (personal script)"})
-        with urllib.request.urlopen(request, timeout=10) as response:
-            synced = json.loads(response.read()).get("syncedLyrics")
-    except urllib.error.HTTPError:
-        synced = None
+        try:
+            with urllib.request.urlopen(request, timeout=20) as response:
+                return json.loads(response.read())
+        except urllib.error.HTTPError as e:
+            if e.code == 404:
+                return None
+            raise Offline from e                             # it is busy or broken: that says nothing about the song
+        except (OSError, ValueError) as e:
+            raise Offline from e
+    name = plain(title) or title
+    exact = ask("get", artist_name=artist, track_name=name, **({"duration": round(length)} if length else {})) or {}
+    synced = exact.get("syncedLyrics")
+    if not synced and length:                                # the same song under a slightly different name or length
+        near = [s for s in ask("search", artist_name=artist, track_name=name) or [] if s.get("syncedLyrics") and abs((s.get("duration") or 0) - length) <= 3]
+        synced = min(near, key=lambda s: abs(s["duration"] - length))["syncedLyrics"] if near else None
+    if not synced:
+        none.touch()
+    return synced
+
+
+# ---------- Details ----------
+
+def details_of(meta):
+    """Every artist, release date, label and so on. Spotify tells the desktop only the first artist; the rest is in its own cache,
+    or else on the song's public page (4 KB, no login)."""
+    known = {"artists": [clean_artist(a) for a in meta.get("xesam:artist") or []], "year": (re.match(r"\d{4}", str(meta.get("xesam:contentCreated", ""))) or [None])[0],
+             "number": meta.get("xesam:trackNumber"), "disc": meta.get("xesam:discNumber")}
+    if meta.get("xesam:autoRating"):
+        known["popularity"] = round(meta["xesam:autoRating"] * 100)
+    track = track_id(meta)
+    if not track:
+        return known
+    saved = CACHE / "details" / f"{track}.json"
+    try:
+        old = json.loads(saved.read_text())
+        if "released" in old:
+            return old
     except (OSError, ValueError):
-        return None                      # offline: try again next time
-    if synced:
-        saved.write_text(synced)
-        return synced
-    none.touch()
+        pass
+    number = 0
+    for c in track:
+        number = number * 62 + "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ".index(c)
+    try:
+        song = json.loads(from_spotify(f"https://spclient.wg.spotify.com/metadata/4/track/{number:032x}?market=from_token"))
+        date = song["album"]["date"]
+        known.update(artists=[a["name"] for a in song["artist"]], year=str(date["year"]), explicit=bool(song.get("explicit")),
+                     released="-".join(f"{date[k]:02d}" for k in ("year", "month", "day") if date.get(k)), number=song.get("number"), disc=song.get("disc_number"),
+                     label=song["album"].get("label"), popularity=song.get("popularity", known.get("popularity")), languages=song.get("language_of_performance") or [],
+                     isrc=next((i["id"] for i in song.get("external_id", []) if i.get("type") == "isrc"), None))
+    except (TypeError, ValueError, KeyError):
+        try:
+            request = urllib.request.Request(f"https://open.spotify.com/embed/track/{track}", headers={"User-Agent": "Mozilla/5.0"})
+            with urllib.request.urlopen(request, timeout=20) as response:
+                page = response.read(300_000).decode()
+        except urllib.error.HTTPError as e:
+            if e.code == 404:
+                return known
+            raise Offline from e
+        except OSError as e:
+            raise Offline from e
+        try:
+            song = json.loads(re.search(r'<script id="__NEXT_DATA__"[^>]*>(.*?)</script>', page, re.S)[1])["props"]["pageProps"]["state"]["data"]["entity"]
+            known.update(artists=[a["name"] for a in song["artists"]], year=song["releaseDate"]["isoString"][:4], released=song["releaseDate"]["isoString"][:10], explicit=bool(song["isExplicit"]))
+        except (ValueError, KeyError, TypeError):
+            return known                                     # the page has changed: show what the player says
+    saved.parent.mkdir(parents=True, exist_ok=True)
+    saved.write_text(json.dumps(known))
+    return known
+
+
+# ---------- Never play these ----------
+
+def is_blocked(title, artists):
+    """Why this song must not play, or None. Names are compared without capitals."""
+    try:
+        listed = json.loads(BLOCKED.read_text())
+    except (OSError, ValueError):
+        return None
+    same = lambda text: re.sub(r"\s+", " ", text).strip().casefold()
+    names = {same(a) for a in artists}
+    for a in listed.get("artists", []):
+        if same(a) in names:
+            return a
+    for song in listed.get("songs", []):
+        if same(song["title"]) == same(title) and same(song["artist"]) in names:
+            return song["title"]
     return None
 
 
-# ---------- The island ----------
+# ---------- Following the players ----------
 
-class Island:
-    def __init__(self):
-        self.player = None
-        self.accent = None
-        self.art_url = None
-        self.lock = threading.Lock()
-        self.offset = 0
-        self.text_key = None
-        self.hold = 0
-        self.lyrics = []             # [(seconds, line)] for the current song
-        self.lyrics_key = None
-        self.started_at = None       # when the song would have started, if played straight through
-        self.lyrics_width = 0
+class Feed:
+    """Knows every player on the message bus, picks one, and hands each new state to `send`."""
 
-    def watch(self):
-        """Check the players twice a second."""
-        last_state = None
-        while True:
-            player = pick_player()
-            with self.lock:
-                self.player = player
-                if player:
-                    self.follow_position(player)
-            song = (player["instance"], player["title"], player["artist"]) if player else None
-            if song != self.lyrics_key:
-                self.lyrics_key, self.lyrics = song, []
-                if player:
-                    threading.Thread(target=self.load_lyrics, args=(player,), daemon=True).start()
-            url = player["art"] if player else None
-            if url != self.art_url:
-                self.art_url = url
-                threading.Thread(target=self.load_art, args=(url,), daemon=True).start()
-            state = {"status": player["status"], "instance": player["instance"]} if player else {}
-            if state != last_state:
-                last_state = state
-                STATE.write_text(json.dumps(state))
-                run("pkill", f"-RTMIN+{SIGNAL}", "-x", "waybar")
-            time.sleep(0.5)
+    def __init__(self, send):
+        self.send = send
+        self.players = {}        # bus name: {"status", "meta", "active": when it last started or stopped, "owner"}
+        self.shown = None        # bus name of the player on the bar
+        self.song = None         # (player, title, artist): what art and lyrics belong to
+        self.extra = {}          # art, accent and lyrics of that song, as they come in
+        self.start = None        # monotonic time at which the song would have begun, had it played straight through
+        self.position = 0.0
+        self.last = None
+        self.hide = 0
+        self.guard = False       # only the bar's own feed skips blocked songs
+        self.skips, self.skipped = [], None
+        self.loop = GLib.MainLoop()
+        self.bus = Gio.bus_get_sync(Gio.BusType.SESSION)
+        listen = lambda sender, interface, member, path, arg, flags, then: self.bus.signal_subscribe(
+            sender, interface, member, path, arg, flags, lambda c, who, p, i, m, args: then(who, args.unpack()))
+        none = Gio.DBusSignalFlags.NONE
+        listen("org.freedesktop.DBus", "org.freedesktop.DBus", "NameOwnerChanged", None, NAME,
+               Gio.DBusSignalFlags.MATCH_ARG0_NAMESPACE, lambda who, a: self.came_or_went(*a))
+        listen(None, "org.freedesktop.DBus.Properties", "PropertiesChanged", PATH, PLAYER, none, lambda who, a: self.ask(self.named(who)))
+        listen(None, PLAYER, "Seeked", PATH, None, none, lambda who, a: self.seeked(self.named(who), a[0] / 1e6))
+        for name in self.bus.call_sync("org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus", "ListNames",
+                                       None, None, none_call, 3000, None).unpack()[0]:
+            if name.startswith(NAME + "."):
+                owner = self.bus.call_sync("org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus", "GetNameOwner",
+                                           GLib.Variant("(s)", (name,)), None, none_call, 3000, None).unpack()[0]
+                self.came_or_went(name, "", owner)
+        GLib.timeout_add_seconds(5, self.check_clock)
 
-    def load_art(self, url):
-        path = art_file(url)
-        accent = accent_from(path) if path else None
-        if url == self.art_url:
-            self.accent = accent
+    def named(self, owner):
+        return next((n for n, p in self.players.items() if p["owner"] == owner), None)
 
-    def follow_position(self, player):
-        """Keep a steady clock for the song. Players report their position a little late and unevenly,
-        so small differences are ignored (otherwise the lyrics would flick back a line for a moment);
-        only a real jump, like seeking or a new song, moves the clock."""
-        try:
-            position = int(player["position"] or 0) / 1e6
-        except ValueError:
+    def came_or_went(self, name, old, new):
+        if name.endswith(".playerctld"):                     # only repeats what the real players say
             return
+        if new:
+            self.players[name] = {"status": "Stopped", "meta": {}, "active": 0, "owner": new}
+            self.ask(name)
+        else:
+            self.players.pop(name, None)
+            self.update()
+
+    def call(self, name, interface, method, args, then=None):
+        def done(bus, result):
+            try:
+                answer = bus.call_finish(result)
+            except GLib.Error:
+                return
+            if then and name in self.players:
+                then(answer.unpack())
+        self.bus.call(name, PATH, interface, method, args, None, none_call, 3000, None, done)
+
+    def ask(self, name):
+        """Read a player's state. Asked again each time it announces a change, because players often announce only half of it."""
+        if name not in self.players:
+            return
+        def then(answer):
+            props, p = answer[0], self.players[name]
+            status = props.get("PlaybackStatus", "Stopped")
+            if status != p["status"]:
+                p["status"], p["active"] = status, time.monotonic()
+            p["meta"] = props.get("Metadata", {})
+            if name == self.pick():
+                self.clock(name, props.get("Position", 0) / 1e6)
+            self.update()
+        self.call(name, "org.freedesktop.DBus.Properties", "GetAll", GLib.Variant("(s)", (PLAYER,)), then)
+
+    def pick(self):
+        """The player that started most recently; if none plays, the one paused most recently. An idle browser tab never wins."""
+        now = time.monotonic()
+        def usable(p):
+            return p["meta"].get("xesam:title", "").strip() and (
+                p["status"] == "Playing" or p["status"] == "Paused" and p["active"] and now - p["active"] < PAUSED_FOR)
+        found = [(p["status"] == "Playing", p["active"], n) for n, p in self.players.items() if usable(p)]
+        return max(found)[2] if found else None
+
+    # -- the song's clock --
+
+    def clock(self, name, position, exact=False):
+        """Players report their position a little late and unevenly, so small differences are ignored (the lyrics would flick
+        back a line for a moment). Only a real jump, like seeking or a new song, moves the clock."""
         start = time.monotonic() - position
-        if player["status"] != "Playing":
-            self.started_at = start                          # paused: hold exactly where it is
-        elif self.started_at is None or abs(start - self.started_at) > 1.5:
-            self.started_at = start
+        song = self.key(name)
+        if exact or self.start is None or song != self.song or self.players[name]["status"] != "Playing" or abs(start - self.start) > JUMP:
+            self.start = start
+            self.position = position
 
-    def load_lyrics(self, player):
-        artist, title = clean_artist(player["artist"]), player["title"].strip()
-        try:
-            length = int(player["length"] or 0) / 1e6
-        except ValueError:
-            length = 0
-        text = local_lyrics(artist, title, length) or online_lyrics(artist, title, length)
-        lines = parse_lrc(text) if text else []
-        if (player["instance"], player["title"], player["artist"]) == self.lyrics_key:
-            self.lyrics_width = min(LYRICS_WIDTH, max((len(w) for _, w in lines), default=0))
-            self.lyrics = lines
+    def seeked(self, name, position):
+        if name and name == self.shown:
+            self.clock(name, position, exact=True)
+            self.update()
 
-    def lyric_line(self, playing):
-        """The line being sung now, and the spaces after it. The space is as wide as the song's longest
-        line, so the island keeps one size through the song instead of jumping with every line."""
-        lines = self.lyrics
-        if not lines or not playing or self.started_at is None:
-            return None
-        now = time.monotonic() - self.started_at + 0.2
-        i = bisect.bisect_right([t for t, _ in lines], now) - 1
-        words = (lines[i][1] if i >= 0 else "") or "♪"
-        width = max(self.lyrics_width, 1)
-        if len(words) > width:
-            words = words[:width - 1].rstrip() + "…"
-        return words, " " * (width - len(words))
+    def check_clock(self):
+        name = self.shown
+        if name and self.players.get(name, {}).get("status") == "Playing":
+            def then(answer):
+                if name == self.shown:
+                    self.clock(name, answer[0] / 1e6)
+                    self.update()
+            self.call(name, "org.freedesktop.DBus.Properties", "Get", GLib.Variant("(ss)", (PLAYER, "Position")), then)
+        return True
 
-    def wave(self, t, playing):
-        """Bars that rise and fall like a song's waveform while playing, and rest while paused."""
-        levels = "▁▂▃▄▅▆▇"
-        bars = ""
-        for i in range(BARS):
-            if playing:
-                v = (0.5 + 0.28 * math.sin(t * (2.1 + i * 0.37) + i * 1.7)
-                     + 0.2 * math.sin(t * (5.3 + i * 0.91) + i * 0.6)
-                     + 0.1 * math.sin(t * 11.0 + i * 2.3))
-                bars += levels[max(0, min(len(levels) - 1, round(v * (len(levels) - 1))))]
-            else:
-                bars += levels[0]
-        return bars
+    # -- the song --
 
-    def song_text(self, title, artists, width=WIDTH):
-        """Title · artists as (character, part) pairs. Longer than the window, it scrolls inside it,
-        so the bar never jumps about."""
-        chars = [(c, "title") for c in title]
-        if artists:
-            chars += [(c, "dot") for c in " · "] + [(c, "artist") for c in artists]
-        if len(chars) <= width:
-            self.offset, self.text_key = 0, None
-            return chars
-        key = title + "\n" + artists
-        if key != self.text_key:
-            self.text_key, self.offset, self.hold = key, 0, FPS * 2      # a 2 second pause at the start
-        loop = chars + [(" ", "dot")] * 6
-        shown = (loop * 2)[self.offset:self.offset + width]
-        if self.hold > 0:
-            self.hold -= 1
-        else:
-            self.offset = (self.offset + 1) % len(loop)
-            if self.offset == 0:
-                self.hold = FPS * 2
-        return shown
+    def key(self, name):
+        meta = self.players[name]["meta"]
+        return name, meta.get("xesam:title", "").strip(), ", ".join(meta.get("xesam:artist") or [])
 
-    def frame(self, t):
-        with self.lock:
-            player = self.player
-        if not player:
-            return {"text": "", "class": "empty"}
-        playing = player["status"] == "Playing"
-        title = player["title"].strip()
-        artists = clean_artist(player["artist"])
-        lyric = self.lyric_line(playing)
-        shown = self.song_text(title, artists, WIDTH_WITH_LYRICS if lyric else WIDTH)
+    def update(self):
+        if self.hide:
+            GLib.source_remove(self.hide)
+            self.hide = 0
+        name = self.shown = self.pick()
+        if not name:
+            self.song, self.extra, self.start = None, {}, None
+            return self.tell({"on": False})
+        player, song = self.players[name], self.key(name)
+        meta, playing = player["meta"], player["status"] == "Playing"
+        if not playing:                                      # leave the bar when it has been paused for long enough
+            left = player["active"] + PAUSED_FOR - time.monotonic()
+            self.hide = GLib.timeout_add(int(max(left, 0) * 1000) + 100, self.time_is_up)
+        length = meta.get("mpris:length", 0) / 1e6
+        if song != self.song:
+            self.song, self.extra, self.skipped = song, {}, None
+            threading.Thread(target=self.find_lyrics, args=(song, length), daemon=True).start()
+            threading.Thread(target=self.find_details, args=(song,), daemon=True).start()
+        art = meta.get("mpris:artUrl", "")
+        if self.extra.get("url") != art:
+            self.extra["url"] = art
+            threading.Thread(target=self.find_art, args=(song, art), daemon=True).start()
+        if self.start is None:
+            self.start = time.monotonic()
+        self.keep_out(name, song)
+        self.tell({"on": True, "playing": playing, "title": song[1], "artist": clean_artist(song[2]),
+                   "album": str(meta.get("xesam:album", "")).strip(), "length": round(length, 1),
+                   "start": round(self.start, 2), "position": round(self.position, 2),
+                   "cover": self.extra.get("cover"), "accent": self.extra.get("accent"), "lyrics": self.extra.get("lyrics", []), "track": track_id(meta), **self.extra.get("details", {})})
 
-        # The waveform in the artwork colour; the title in a pale tint of it, the artists a little
-        # dimmer. Paused: everything dims and the bars rest.
-        accent = self.accent
-        colours = {"title": tint(accent, 0.78), "dot": tint(accent, 0.45), "artist": tint(accent, 0.6)} if accent else {}
-        dim = {"title": "100%", "dot": "45%", "artist": "72%"} if playing else {"title": "65%", "dot": "35%", "artist": "50%"}
-        wave_attrs = 'size="140%" letter_spacing="1400"' + (f' color="{accent}"' if accent else "") + ("" if playing else ' alpha="45%"')
-        wave = f"<span {wave_attrs}>{self.wave(t, playing)}</span>"
-        song, run_part, run_text = "", None, ""
-        for c, part in shown + [("", None)]:
-            if part != run_part and run_text:
-                colour = f' color="{colours[run_part]}"' if colours else ""
-                song += f'<span alpha="{dim[run_part]}"{colour}>{html.escape(run_text)}</span>'
-                run_text = ""
-            run_part = part
-            run_text += c
+    def time_is_up(self):
+        self.hide = 0
+        self.update()
+        return False
 
-        text = f"{wave} {song}"
-        if lyric:
-            words, after = lyric
-            colour = f' color="{tint(accent, 0.88)}"' if accent else ""
-            divider_colour = f' color="{tint(accent, 0.45)}"' if accent else ""
-            text += f'  <span alpha="30%"{divider_colour}>│</span>  <span{colour} weight="500">{html.escape(words)}</span>{after}'
+    def tell(self, state):
+        if state != self.last:
+            self.last = state
+            self.send(state)
 
-        album = player["album"].strip()
-        tooltip = "\n".join(filter(None, [title, artists, album]))
-        return {"text": text, "tooltip": tooltip, "class": "playing" if playing else "paused"}
+    def found(self, song, **what):
+        """Called from the threads below: add what they found, if it still belongs to the song that is on."""
+        def add():
+            if song == self.song and what.get("url", self.extra.get("url")) == self.extra.get("url"):
+                self.extra.update(what)
+                self.update()
+        GLib.idle_add(add)
 
-    def run(self):
-        write_theme()
-        threading.Thread(target=self.watch, daemon=True).start()
-        last = None
-        while True:
-            line = json.dumps(self.frame(time.monotonic()), ensure_ascii=False)
-            if line != last:
-                print(line, flush=True)
-                last = line
-            time.sleep(1 / FPS)
+    def keep_trying(self, song, job):
+        """Run a job in this thread, again after a while when the connection failed, as long as the song is on."""
+        for wait in RETRY:
+            time.sleep(wait)
+            if song != self.song or song[0] not in self.players:
+                return
+            try:
+                return job()
+            except Offline:
+                pass
+            except Exception as e:                           # one odd song must not leave the others without
+                print(f"waybar-island: {song[1]}: {e!r}", file=sys.stderr)
+                return
+
+    def find_art(self, song, url):
+        def job():
+            path = art_file(url)
+            cover = cover_from(path) if path else None
+            self.found(song, url=url, cover=str(cover) if cover else None, accent=accent_from(cover) if cover else None)
+        self.keep_trying(song, job)
+
+    def find_details(self, song):
+        def job():
+            self.found(song, details=details_of(self.players[song[0]]["meta"]))
+        self.keep_trying(song, job)
+
+    def find_lyrics(self, song, length):
+        artist, title = clean_artist(song[2]), song[1]
+        def job():
+            meta = self.players[song[0]]["meta"]
+            saved, track = kept_lyrics(artist, title, length), track_id(meta)
+            text = local_lyrics(artist, title, length)
+            if not text and saved.exists():
+                text = saved.read_text()
+            if not text:
+                text = track and spotify_lyrics(track, str(meta.get("mpris:artUrl", ""))) or online_lyrics(artist, title, length, saved)
+                if text:
+                    saved.write_text(text)
+            if text and parse_lrc(text):
+                self.found(song, lyrics=[[round(max(0, t - EARLY), 2), words] for t, words in parse_lrc(text)])
+        self.keep_trying(song, job)
+
+    # -- songs that must never play --
+
+    def keep_out(self, name, song):
+        """Skip a blocked song. If everything that follows is blocked too, pause instead of racing through the list."""
+        if not self.guard or self.players[name]["status"] != "Playing" or song == self.skipped:
+            return False
+        artists = self.extra.get("details", {}).get("artists") or [clean_artist(a) for a in self.players[name]["meta"].get("xesam:artist") or []]
+        why = is_blocked(song[1], artists)
+        if not why:
+            return False
+        now = time.monotonic()
+        self.skips = [t for t in self.skips if now - t < 30] + [now]
+        self.skipped = song
+        many = len(self.skips) > 12
+        if many:
+            self.skips = []
+        self.call(name, PLAYER, "Pause" if many else "Next", None)
+        subprocess.Popen(["notify-send", "-a", "Music", "-t", "3000", "-h", "string:x-canonical-private-synchronous:music-block",
+                          "Paused: everything here is blocked" if many else f"Skipped {song[1]}", f"{why} is blocked"], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        return True
+
+    # -- what you click --
+
+    def act(self, words):
+        name = self.shown or self.pick()
+        if not name or not words:
+            return
+        methods = {"toggle": "PlayPause", "next": "Next", "previous": "Previous"}
+        if words[0] in methods:
+            self.call(name, PLAYER, methods[words[0]], None)
+        elif words[0] == "seek" and len(words) > 1:
+            self.call(name, PLAYER, "Seek", GLib.Variant("(x)", (int(float(words[1]) * 1e6),)), lambda a: self.check_clock())
+        elif words[0] == "focus":
+            focus(name)
 
 
-# ---------- Buttons and actions ----------
-
-ICONS = {"prev": "󰒮", "next": "󰒭", "play": "󰐊", "pause": "󰏤"}
+none_call = Gio.DBusCallFlags.NONE
 
 
-def button(name):
-    try:
-        state = json.loads(STATE.read_text())
-    except (OSError, ValueError):
-        state = {}
-    if not state:
-        print(json.dumps({"text": ""}))
-        return
-    if name == "toggle":
-        playing = state.get("status") == "Playing"
-        icon, tip = (ICONS["pause"], "Pause") if playing else (ICONS["play"], "Play")
-    else:
-        icon, tip = ICONS[name], "Previous" if name == "prev" else "Next"
-    print(json.dumps({"text": icon, "tooltip": tip, "class": name}, ensure_ascii=False))
+def focus(name):
+    """Bring up the window that is playing: rmpc for mpd, otherwise the browser or player itself."""
+    kind = name[len(NAME) + 1:].split(".")[0]
+    windows = {"chromium": "class:^(google-chrome|chromium|brave-browser)$", "chrome": "class:^(google-chrome)$",
+               "brave": "class:^(brave-browser)$", "firefox": "class:^(firefox|firefox-developer-edition)$",
+               "mpv": "class:^(mpv)$", "spotify": "class:^([Ss]potify)$", "vlc": "class:^(vlc)$"}
+    ask = lambda *a: subprocess.run(["hyprctl", *a], capture_output=True, text=True, timeout=3).stdout
+    if kind == "mpd":
+        there = any(c.get("title") == "rmpc" for c in json.loads(ask("clients", "-j") or "[]"))
+        ask("dispatch", 'hl.dsp.focus({ window = "title:^(rmpc)$" })' if there else 'hl.dsp.exec_cmd("kitty --title rmpc rmpc")')
+    elif kind in windows:
+        ask("dispatch", 'hl.dsp.focus({ window = "%s" })' % windows[kind])
 
 
-def do(action):
-    player = pick_player()
-    if player:
-        run("playerctl", "-p", player["instance"], action)
-        time.sleep(0.15)
-        state = {"status": run("playerctl", "-p", player["instance"], "status").strip(), "instance": player["instance"]}
-        STATE.write_text(json.dumps(state))
-        run("pkill", f"-RTMIN+{SIGNAL}", "-x", "waybar")
+# ---------- Ways to run it ----------
+
+def feed():
+    shared = Path(os.environ.get("XDG_RUNTIME_DIR", "/tmp")) / "waybar-island.json"      # read by bar-panels
+    def out(state):
+        line = json.dumps(state, ensure_ascii=False)
+        shared.with_suffix(".new").write_text(line); os.replace(shared.with_suffix(".new"), shared)
+        print(line, flush=True)
+    it = Feed(out)
+    it.guard = True
+    BLOCKED.parent.mkdir(parents=True, exist_ok=True)
+    changed = Gio.File.new_for_path(str(BLOCKED)).monitor_file(Gio.FileMonitorFlags.WATCH_MOVES, None)     # blocked just now: skip it now
+    changed.connect("changed", lambda *_: it.update())
+    it.update()
+    def typed(channel, condition):
+        line = sys.stdin.readline()
+        if not line:                                         # the bar is gone
+            it.loop.quit()
+            return False
+        it.act(line.split())
+        return True
+    GLib.io_add_watch(sys.stdin, GLib.PRIORITY_DEFAULT, GLib.IO_IN | GLib.IO_HUP, typed)
+    it.loop.run()
 
 
-def focus():
-    """Bring up the window that's playing: rmpc for mpd, otherwise the browser or player itself."""
-    player = pick_player()
-    if not player:
-        return
-    name = player["instance"].split(".")[0]
-    windows = {"chromium": "^(google-chrome|chromium|brave-browser)$",
-               "firefox": "^(firefox|firefox-developer-edition)$",
-               "mpv": "^mpv$"}
-    if name == "mpd":
-        clients = json.loads(run("hyprctl", "clients", "-j") or "[]")
-        if any(c.get("title") == "rmpc" for c in clients):
-            run("hyprctl", "dispatch", "focuswindow", "title:^rmpc$")
-        else:
-            run("hyprctl", "dispatch", "exec", "kitty --title rmpc rmpc")
-    elif name in windows:
-        run("hyprctl", "dispatch", "focuswindow", f"class:{windows[name]}")
+def as_text():
+    def out(state):
+        text = " – ".join(filter(None, [state.get("title"), state.get("artist")])) if state["on"] else ""
+        print(json.dumps({"text": GLib.markup_escape_text(text), "class": "playing" if state.get("playing") else "paused"}, ensure_ascii=False), flush=True)
+    if WIDGET.exists() and not os.environ.get("BAR_PLAIN"):
+        return print(json.dumps({"text": ""}))
+    Feed(out).loop.run()
+
+
+def do(words):
+    it = Feed(lambda state: None)
+    GLib.timeout_add(250, lambda: it.act(words))
+    GLib.timeout_add(700, it.loop.quit)
+    it.loop.run()
 
 
 if __name__ == "__main__":
-    command = sys.argv[1] if len(sys.argv) > 1 else "island"
-    if command == "island":
-        try:
-            Island().run()
-        except (BrokenPipeError, KeyboardInterrupt):
-            os._exit(0)                  # Waybar closed the pipe (reload or quit): leave quietly
-    elif command == "button" and len(sys.argv) > 2:
-        button(sys.argv[2])
-    elif command == "do" and len(sys.argv) > 2 and sys.argv[2] in ("previous", "play-pause", "next"):
-        do(sys.argv[2])
-    elif command == "focus":
-        focus()
-    else:
-        print(__doc__)
+    command, rest = (sys.argv[1] if len(sys.argv) > 1 else ""), sys.argv[2:]
+    try:
+        if command == "feed":
+            feed()
+        elif command == "plain":
+            as_text()
+        elif command == "do" and rest:
+            do(rest)
+        else:
+            print(__doc__)
+    except (BrokenPipeError, KeyboardInterrupt):
+        os._exit(0)                                          # the bar closed the pipe: leave quietly

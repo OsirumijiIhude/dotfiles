@@ -4,7 +4,7 @@
 #   updates install  open a terminal, run the upgrade, then refresh the module
 if [ "${1:-}" = install ]; then
     kitty --title "System update" -e zsh -ic 'yay -Syu; echo; read -sk1 "?Done. Press any key to close."'   # zsh -i: uses the yay wrapper from the shell setup
-    pkill -RTMIN+20 waybar
+    pkill -RTMIN+20 -x waybar
     exit 0
 fi
 repo=$(checkupdates 2>/dev/null | wc -l)
@@ -13,5 +13,5 @@ total=$((repo + aur))
 if [ "$total" -eq 0 ]; then
     printf '{"text": "", "tooltip": "System is up to date"}\n'
 else
-    printf '{"text": "󰮯 %s", "tooltip": "Updates: %s official, %s AUR\\nClick to upgrade"}\n' "$total" "$repo" "$aur"
+    printf '{"text": "󰮯 %s", "tooltip": "Updates: %s official, %s AUR\\nClick to upgrade"}\n' "$total" "$repo" "$aur"
 fi

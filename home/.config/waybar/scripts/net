@@ -1,0 +1,43 @@
+#!/usr/bin/env bash
+# Bar module: speed, connection, and what is switched on beside it (safe mode, a game mode, a Bluetooth device).
+# Runs as long as the bar does, reads the kernel's files every 2 s and starts no programs. Clicking it opens the network panel.
+rx0=0 tx0=0 was="" long=0 most=0 calm=0 wide=$'\u2007\u2007\u2007\u2007\u2007\u2007'
+exec {never}<> <(:)                                    # reading from this with a time limit is a sleep that starts nothing
+speed() {                                              # bytes a second in at most four characters: 0K 20K 624K 1.3M 12M
+    if   (( $1 < 0 || $1 >= 9999000000 )); then out=0K  # the counter started again (Wi-Fi reconnected), or jumped
+    elif (( $1 < 999500 ));   then out=$(( ($1 + 500) / 1000 ))K
+    elif (( $1 < 9950000 ));  then out=$(( ($1 + 50000) / 1000000 )).$(( ($1 + 50000) % 1000000 / 100000 ))M
+    else out=$(( ($1 + 500000) / 1000000 ))M; fi
+}
+units=/sys/fs/cgroup/system.slice; state=$HOME/.local/state/game-mode
+running() { local d; for d in "$units/$1" "$units/system-game\\x2dmode.slice/$1"; do [ -d "$d" ] && return; done; return 1; }
+while :; do
+    dev="" extra="" class="" tip=""
+    while read -r i dest _; do [ "$dest" = 00000000 ] && { dev=$i; break; }; done < /proc/net/route
+    if   running game-mode@chesscom.service; then extra=" 󰡙" class=chess tip="Chess.com only"
+    elif running game-mode@lichess.service;  then extra=" 󰡘" class=chess tip="Lichess only"
+    elif running game-mode@focus.service;    then extra=" 󰓾" class=focus tip="Focus: one app only"
+    elif running safe-mode.service;          then extra=" 󰕥" class=safe tip="Safe mode is on"; fi
+    running hotspot.service && { extra+=" 󰀃" tip+="${tip:+\\n}Hotspot is on"; }
+    for d in /sys/class/bluetooth/hci*:*; do [ -e "$d" ] && { extra+=" 󰂯" tip+="${tip:+\\n}Bluetooth device connected"; break; }; done
+    if [ -z "$dev" ]; then
+        printf '{"text": "󰤭%s", "class": ["off", "%s"], "tooltip": "Not connected%s"}\n' "$extra" "$class" "${tip:+\\n$tip}" || exit 0
+        was=""; read -rt 2 -u "$never"; continue
+    fi
+    read -r rx < "/sys/class/net/$dev/statistics/rx_bytes"; read -r tx < "/sys/class/net/$dev/statistics/tx_bytes"
+    [ "$dev" = "$was" ] || { rx0=$rx tx0=$tx was=$dev; }
+    icon="󰈀" quality=""
+    while read -r i _ q _; do [ "$i" = "$dev:" ] && quality=${q%.}; done < /proc/net/wireless
+    if [ -n "$quality" ]; then
+        quality=$(( quality * 100 / 70 ))
+        if (( quality >= 65 )); then icon="󰤨"; elif (( quality >= 35 )); then icon="󰤥"; else icon="󰤟"; fi
+    fi
+    speed $(( (rx - rx0) / 2 )); down=$out; speed $(( (tx - tx0) / 2 )); up=$out
+    n=$(( ${#down} + ${#up} ))                         # the width follows a burst at once, but shrinks only after a calm minute
+    (( n > most )) && most=$n
+    if (( n >= long )); then long=$n most=0 calm=0; elif (( ++calm > 30 )); then long=$most most=0 calm=0; fi
+    printf '{"text": "%s<span alpha=\\"70%%\\">↓ %s  ↑ %s</span>  %s%s", "class": ["on", "%s"], "tooltip": "%sDown %s, up %s (bytes a second)%s\\nClick for Wi-Fi, Bluetooth, safe mode, game modes, ping and data used"}\n' \
+        "${wide:0:$(( long - n ))}" "$down" "$up" "$icon" "$extra" "$class" "${quality:+Wi-Fi signal $quality%\\n}" "$down" "$up" "${tip:+\\n$tip}" || exit 0
+    rx0=$rx tx0=$tx
+    read -rt 2 -u "$never"
+done

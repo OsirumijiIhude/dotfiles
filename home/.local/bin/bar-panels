@@ -1,0 +1,1229 @@
+#!/usr/bin/env python3
+"""The panels that open under the bar.
+
+    network    click    Wi-Fi, Bluetooth, safe mode, game modes, ping and data used
+    sound      hover    volume, microphone and where the sound goes
+    screen     hover    brightness, and blurring this screen or all of them
+    music      hover    the song's details and lyrics
+
+The bar's native part (~/.local/share/waybar-island/bar.c) says when the pointer comes, goes or clicks, over the socket
+$XDG_RUNTIME_DIR/bar-panels.sock. This is a program of its own so that a fault here can never take the bar down; the bar starts
+it again when it is needed. It also keeps count of the data used, in ~/.local/share/data-usage/usage.json.
+
+    bar-panels                 run (only one at a time)
+    bar-panels click NAME      open or close a panel from a key or a script, on the screen in use
+
+BAR_PANELS_DRY=FILE writes down what would be changed on the network instead of doing it (for testing).
+"""
+import ctypes
+import datetime
+import fcntl
+import html
+import json
+import os
+import re
+import signal
+import socket
+import subprocess
+import sys
+import threading
+import time
+from pathlib import Path
+
+RUN = Path(os.environ.get("XDG_RUNTIME_DIR", f"/run/user/{os.getuid()}"))
+SOCKET = RUN / "bar-panels.sock"
+
+if len(sys.argv) == 3 and sys.argv[1] == "click":
+    spot = next(m for m in json.loads(subprocess.check_output(["hyprctl", "monitors", "-j"])) if m["focused"])
+    with socket.socket(socket.AF_UNIX) as s:
+        s.connect(str(SOCKET))
+        s.sendall(f"click {sys.argv[2]} {int(spot['width'] / spot['scale']) - 300} 40 {spot['x']} {spot['y']}\n".encode())
+    sys.exit()
+
+import gi
+for lib, version in (("Gtk", "3.0"), ("Gdk", "3.0"), ("GdkPixbuf", "2.0"), ("GtkLayerShell", "0.1"), ("NM", "1.0")):
+    gi.require_version(lib, version)
+from gi.repository import Gdk, GdkPixbuf, Gio, GLib, Gtk, GtkLayerShell, NM, Pango
+
+HOME = Path.home()
+DRY = os.environ.get("BAR_PANELS_DRY")
+BAR = 38                       # height of the bar
+UNITS = Path("/sys/fs/cgroup/system.slice")
+I = {"wifi": "󰤨", "wifi2": "󰤥", "wifi1": "󰤟", "ethernet": "󰈀", "bluetooth": "󰂯", "shield": "󰕥", "globe": "󰖟", "chesscom": "󰡙", "lichess": "󰡘",
+     "focus": "󰓾", "speaker": "󰕾", "muted": "󰝟", "mic": "󰍬", "micoff": "󰍭", "sun": "󰃠", "lock": "󰌾", "check": "󰄬", "blur": "󰂵",
+     "heart": "󰋕", "loved": "󰋑", "ban": "󰜺", "hotspot": "󰀃", "x": "󰅖"}
+POWER = (("auto", "Auto", "Balanced. Saves power by itself below 25%"), ("saver", "Saver", "Longest on battery: slower, and no blur or animations"),
+         ("balanced", "Balanced", "The normal speed, also when the battery runs low"), ("performance", "Fast", "Full speed. Uses the battery quickly and runs warm"))
+POWER_MODE = HOME / ".local/state/power-mode"
+SOUNDS = (("silent", "Silent"), ("ocean", "Soft"), ("minecraft", "Minecraft"))
+LANGUAGES = {"en": "English", "es": "Spanish", "fr": "French", "pt": "Portuguese", "de": "German", "it": "Italian", "ja": "Japanese", "ko": "Korean", "sn": "Shona", "nd": "Ndebele",
+             "zu": "Zulu", "xh": "Xhosa", "sw": "Swahili", "yo": "Yoruba", "ig": "Igbo", "af": "Afrikaans", "ar": "Arabic", "hi": "Hindi", "ru": "Russian", "nl": "Dutch", "sv": "Swedish", "la": "Latin"}
+BLOCKED = HOME / ".config/waybar-island/blocked.json"
+HOTSPOT = HOME / ".config/hotspot.json"
+
+
+# ---------- Small helpers ----------
+
+def run(*command, then=None):
+    """Run a command without waiting; `then` gets (worked, output) afterwards."""
+    def work():
+        try:
+            r = subprocess.run(command, capture_output=True, text=True, timeout=60, stdin=subprocess.DEVNULL)
+            result = r.returncode == 0, (r.stdout + r.stderr).strip()
+        except (OSError, subprocess.TimeoutExpired) as e:
+            result = False, str(e)
+        if then:
+            GLib.idle_add(lambda: then(*result) and False)
+    threading.Thread(target=work, daemon=True).start()
+
+
+def launch(*command):
+    subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+    panels.close()
+
+
+def ask(*command):
+    try:
+        return subprocess.run(command, capture_output=True, text=True, timeout=3).stdout
+    except (OSError, subprocess.TimeoutExpired):
+        return ""
+
+
+def text(words="", *classes, wrap=0, x=0.0, grow=False):
+    l = Gtk.Label(label=words, xalign=x)
+    if wrap:
+        l.set_line_wrap(True); l.set_line_wrap_mode(Pango.WrapMode.WORD_CHAR); l.set_lines(wrap); l.set_max_width_chars(1)
+    if wrap or grow:
+        l.set_ellipsize(Pango.EllipsizeMode.END); l.set_hexpand(True)
+    for c in classes:
+        l.get_style_context().add_class(c)
+    return l
+
+
+def box(*children, down=False, gap=0, cls=None):
+    b = Gtk.Box(orientation=Gtk.Orientation.VERTICAL if down else Gtk.Orientation.HORIZONTAL, spacing=gap)
+    for c in children:
+        b.pack_start(c, c.get_hexpand() and not down, True, 0)
+    if cls:
+        b.get_style_context().add_class(cls)
+    return b
+
+
+def button(child, act, *classes):
+    b = Gtk.Button(); b.add(child if isinstance(child, Gtk.Widget) else text(child, x=0.5)); b.connect("clicked", lambda *_: act())
+    b.set_can_focus(False)
+    if "link" in classes:
+        b.set_halign(Gtk.Align.START)
+    for c in classes:
+        b.get_style_context().add_class(c)
+    return b
+
+
+def mark(widget, name, on):
+    (widget.get_style_context().add_class if on else widget.get_style_context().remove_class)(name)
+
+
+def clear(container):
+    for c in container.get_children():
+        container.remove(c); c.destroy()
+
+
+class Switch(Gtk.Switch):
+    """A switch that shows the real state: a click asks for the change, and `show` moves it when the change has happened."""
+
+    def __init__(self, act):
+        super().__init__(valign=Gtk.Align.CENTER, halign=Gtk.Align.END, can_focus=False)
+        self.quiet = False
+        self.connect("state-set", lambda s, on: act(on) and False if not self.quiet else False)
+
+    def show_state(self, on):
+        if self.get_active() != on:
+            self.quiet = True; self.set_active(on); self.quiet = False
+
+
+class Slider(Gtk.Scale):
+    def __init__(self, low, act):
+        super().__init__(orientation=Gtk.Orientation.HORIZONTAL, draw_value=False, hexpand=True, can_focus=False)
+        self.set_range(low, 100); self.set_increments(5, 5)
+        self.quiet = False; self.held = 0
+        self.connect("value-changed", lambda s: None if self.quiet else (setattr(self, "held", time.monotonic()), act(round(s.get_value()))))
+
+    def show_value(self, value):
+        if time.monotonic() - self.held > 1:                    # not while it is being moved
+            self.quiet = True; self.set_value(value); self.quiet = False
+
+
+# ---------- Data used ----------
+
+class Usage:
+    """Bytes per day, from the kernel's own counters. They start again at every boot, so only the differences are added up."""
+    FILE = HOME / ".local/share/data-usage/usage.json"
+
+    def __init__(self):
+        try:
+            self.data = json.loads(self.FILE.read_text())
+        except (OSError, ValueError):
+            if self.FILE.exists():                               # damaged: keep it, never write over it
+                self.FILE.rename(self.FILE.with_suffix(f".damaged-{int(time.time())}"))
+            self.data = {"since": str(datetime.date.today()), "last": {}, "days": {}}
+
+    def count(self):
+        boot = Path("/proc/sys/kernel/random/boot_id").read_text().strip()
+        last, now, down, up = self.data["last"], {"boot": boot}, 0, 0
+        for d in Path("/sys/class/net").iterdir():
+            if not (d / "device").exists():                      # real connections only: no loopback, no containers
+                continue
+            try:
+                rx, tx = (int((d / "statistics" / f).read_text()) for f in ("rx_bytes", "tx_bytes"))
+            except OSError:
+                continue
+            now[d.name] = [rx, tx]
+            old = last.get(d.name) if last.get("boot") == boot else [0, 0] if last else [rx, tx]
+            old = old or [rx, tx]                                # an adapter that was just plugged in
+            down += rx - old[0] if rx >= old[0] else rx
+            up += tx - old[1] if tx >= old[1] else tx
+        if now == last:
+            return
+        day = self.data["days"].setdefault(str(datetime.date.today()), [0, 0])
+        day[0] += down; day[1] += up
+        self.data["last"] = now
+        self.FILE.parent.mkdir(parents=True, exist_ok=True)
+        new = self.FILE.with_suffix(".new")
+        new.write_text(json.dumps(self.data)); os.replace(new, self.FILE)
+
+    def table(self):
+        t = datetime.date.today(); month = t.replace(day=1); before = (month - datetime.timedelta(days=1)).replace(day=1)
+        spans = [("Today", t, t), ("This week", t - datetime.timedelta(days=t.weekday()), t), ("This month", month, t),
+                 ("Last month", before, month - datetime.timedelta(days=1))]
+        rows = []
+        for name, a, b in spans:
+            days = [v for d, v in self.data["days"].items() if str(a) <= d <= str(b)]
+            if days or name != "Last month":
+                rows.append((name, sum(d[0] for d in days), sum(d[1] for d in days)))
+        return rows
+
+
+def size(n):
+    for unit in ("KB", "MB", "GB", "TB"):
+        n /= 1000
+        if n < 999.5:
+            return f"{n:.0f} {unit}" if n >= 100 or unit == "KB" else f"{n:.1f} {unit}"
+
+
+# ---------- Panels ----------
+
+class Panel:
+    hover = True
+    held = inside = False
+    width = 300
+
+    def __init__(self):
+        self.window = w = Gtk.Window()
+        w.set_visual(w.get_screen().get_rgba_visual()); w.set_app_paintable(True); w.set_resizable(False)
+        GtkLayerShell.init_for_window(w)
+        GtkLayerShell.set_namespace(w, "bar-panels")
+        GtkLayerShell.set_layer(w, GtkLayerShell.Layer.TOP)
+        GtkLayerShell.set_exclusive_zone(w, -1)
+        for edge in (GtkLayerShell.Edge.TOP, GtkLayerShell.Edge.LEFT):
+            GtkLayerShell.set_anchor(w, edge, True)
+        self.typing(False)
+        self.body = box(down=True, gap=10, cls="panel"); self.body.set_size_request(self.width, -1)
+        w.add(self.body)
+        w.add_events(Gdk.EventMask.ENTER_NOTIFY_MASK | Gdk.EventMask.LEAVE_NOTIFY_MASK | Gdk.EventMask.KEY_PRESS_MASK)
+        w.connect("enter-notify-event", lambda *_: setattr(self, "inside", True) or panels.keep())
+        w.connect("leave-notify-event", lambda _, e: e.mode == Gdk.CrossingMode.NORMAL and e.detail != Gdk.NotifyType.INFERIOR and (setattr(self, "inside", False) or panels.leave(self)))
+        w.connect("key-press-event", self.key)
+        self.timer = 0
+        self.build()
+        self.body.show_all()
+
+    def key(self, window, event):
+        if event.keyval == Gdk.KEY_Escape:
+            panels.close(); return True
+        entry = window.get_focus()
+        if event.keyval in (Gdk.KEY_Return, Gdk.KEY_KP_Enter) and isinstance(entry, Gtk.Entry):
+            entry.emit("activate"); return True
+        return False
+
+    def typing(self, on):
+        """Take the keyboard only while there is something to type."""
+        GtkLayerShell.set_keyboard_mode(self.window, GtkLayerShell.KeyboardMode.EXCLUSIVE if on else GtkLayerShell.KeyboardMode.NONE)
+
+    def place(self, x, w, mx, my):
+        display = Gdk.Display.get_default()
+        monitor = next((m for m in map(display.get_monitor, range(display.get_n_monitors())) if (m.get_geometry().x, m.get_geometry().y) == (mx, my)),
+                       display.get_monitor(0))
+        GtkLayerShell.set_monitor(self.window, monitor); self.monitor = monitor
+        left = max(8, min(x + w // 2 - self.width // 2, monitor.get_geometry().width - self.width - 8))
+        GtkLayerShell.set_margin(self.window, GtkLayerShell.Edge.LEFT, left)
+        GtkLayerShell.set_margin(self.window, GtkLayerShell.Edge.TOP, BAR + 3)
+        return monitor
+
+    def open(self):
+        if self.ready() is False:
+            return False
+        self.refresh()
+        self.window.show()
+        if not self.timer:
+            self.timer = GLib.timeout_add(self.every, lambda: self.refresh() or True)
+        return True
+
+    def close(self):
+        self.window.hide()
+        if self.timer:
+            GLib.source_remove(self.timer); self.timer = 0
+        self.typing(False); self.held = self.inside = False
+
+    every = 1000
+    def ready(self): pass
+    def build(self): pass
+    def refresh(self): pass
+
+
+class Sound(Panel):
+    SINK, MIC = "@DEFAULT_AUDIO_SINK@", "@DEFAULT_AUDIO_SOURCE@"
+
+    def build(self):
+        self.rows = {}
+        for target, name, on, off in ((self.SINK, "Volume", "speaker", "muted"), (self.MIC, "Microphone", "mic", "micoff")):
+            sign, value = text(I[on], "icon"), text("", "value", x=1.0)
+            mute = button(sign, lambda t=target: run("wpctl", "set-mute", t, "toggle", then=lambda *_: self.refresh()), "round")
+            slide = Slider(0, lambda v, t=target, l=value: (l.set_text(f"{v}%"), run("wpctl", "set-volume", t, f"{v}%")))
+            self.rows[target] = sign, value, slide, on, off
+            self.body.add(box(text(name, "small"), box(mute, slide, value, gap=8), down=True, gap=2))
+        self.places = box(down=True, gap=2); self.shown = None
+        self.body.add(self.places)
+        strip = box(cls="strip"); strip.set_homogeneous(True); self.sets = {}
+        for key, name in SOUNDS:
+            self.sets[key] = button(text(name, x=0.5), lambda k=key: run("sounds", "use", k, then=self.chosen), "mode"); strip.add(self.sets[key])
+        self.set_note = text("", "small", "bad", wrap=2); self.set_note.set_no_show_all(True)
+        self.body.add(box(text("Alert sounds", "small"), strip, self.set_note, down=True, gap=4))
+        self.body.add(button("Sound settings", lambda: launch("pavucontrol"), "link"))
+
+    def refresh(self):
+        for target, (sign, value, slide, on, off) in self.rows.items():
+            words = ask("wpctl", "get-volume", target).split()
+            if len(words) < 2:
+                continue
+            percent, mute = round(float(words[1]) * 100), "[MUTED]" in words
+            sign.set_text(I[off if mute else on]); mark(sign, "off", mute); value.set_text("Off" if mute else f"{percent}%"); slide.show_value(percent)
+        self.outputs()
+        try:
+            now = (HOME / ".config/sounds/set").read_text().strip()
+        except OSError:
+            now = "ocean"
+        for key, b in self.sets.items():
+            mark(b, "on", key == now)
+
+    def chosen(self, worked, words):
+        self.set_note.set_text("" if worked else words.splitlines()[-1] if words else "That did not work"); self.set_note.set_visible(not worked); self.refresh()
+
+    def outputs(self):
+        try:
+            sinks, default = json.loads(ask("pactl", "-f", "json", "list", "sinks")), ask("pactl", "get-default-sink").strip()
+        except ValueError:
+            return
+        found = []
+        for s in sinks:
+            ports = {p["name"]: p.get("availability") for p in s.get("ports", [])}
+            if "oopback" in s["description"] or ports and all(a == "not available" for a in ports.values()):
+                continue                                        # nothing is plugged in there
+            port = next((p["description"] for p in s.get("ports", []) if p["name"] == s.get("active_port")), "")
+            found.append((s["name"], port if port and "bluez" not in s["name"] else s["description"], s["name"] == default))
+        if found == self.shown:
+            return
+        self.shown = found; clear(self.places)
+        if len(found) > 1:
+            self.places.add(text("Play on", "small"))
+            for name, words, on in found:
+                self.places.add(button(box(text(words, grow=True), text(I["check"] if on else "", "icon"), gap=8),
+                                       lambda n=name: run("pactl", "set-default-sink", n, then=lambda *_: self.refresh()), "row"))
+        self.places.show_all()
+
+
+class Screen(Panel):
+    def build(self):
+        self.value = text("", "value", x=1.0)
+        self.slide = Slider(1, lambda v: (self.value.set_text(f"{v}%"), run("brightnessctl", "-q", "set", f"{v}%")))
+        self.body.add(box(text("Brightness", "small"), box(text(I["sun"], "icon"), self.slide, self.value, gap=8), down=True, gap=2))
+        def blur(title, note, how):
+            def go():
+                panels.close(); run("privacy-blur", how)
+            return button(box(text(title), text(note, "small", wrap=2), down=True, gap=1), go, "row", "tall")
+        self.body.add(box(blur("Blur this screen", "Only the screen you are on", "focused"),
+                          blur("Blur every screen", "Also mutes sound and microphones, pauses music and turns the cameras off", "all"),
+                          text("Your fingerprint clears either one", "small"), down=True, gap=4))
+
+    def refresh(self):
+        words = ask("brightnessctl", "-m").split(",")
+        if len(words) > 3:
+            v = int(words[3].rstrip("%")); self.slide.show_value(v)
+            if time.monotonic() - self.slide.held > 1:
+                self.value.set_text(f"{v}%")
+
+
+class Battery(Panel):
+    every = 2000
+    BAT = next(iter(sorted(Path("/sys/class/power_supply").glob("BAT*"))), None)
+
+    def build(self):
+        self.level, self.state, self.facts = text("", "title"), text("", "small", grow=True, x=1.0), text("", "small", wrap=2)
+        self.bar = Gtk.ProgressBar()
+        strip = box(cls="strip"); strip.set_homogeneous(True); self.modes = {}
+        for key, name, _ in POWER:
+            self.modes[key] = button(text(name, x=0.5), lambda k=key: run(str(HOME / ".config/hypr/scripts/power"), "mode", k, "quiet", then=lambda *_: self.refresh()), "mode"); strip.add(self.modes[key])
+        self.words = text("", "small", wrap=2)
+        self.body.add(box(box(self.level, self.state), self.bar, self.facts, down=True, gap=4))
+        self.body.add(box(text("Power mode", "small"), strip, self.words, down=True, gap=4))
+
+    def ready(self):
+        return self.BAT is not None
+
+    def refresh(self):
+        def number(name):
+            try:
+                return int((self.BAT / name).read_text())
+            except (OSError, ValueError):
+                return 0
+        level, status = number("capacity"), (self.BAT / "status").read_text().strip()
+        volts = number("voltage_now") / 1e6                       # some batteries count charge, others energy
+        now, full, new = ((number(f"charge_{k}") * volts if number("charge_full") else number(f"energy_{k}")) / 1e6 for k in ("now", "full", "full_design"))
+        watts = (number("power_now") or number("current_now") * volts) / 1e6
+        hours = (now if status == "Discharging" else full - now) / watts if watts > 0.5 and status in ("Discharging", "Charging") else 0
+        self.level.set_text(f"{level}%"); self.bar.set_fraction(level / 100)
+        self.state.set_text({"Discharging": "On battery", "Charging": "Charging", "Full": "Full, plugged in"}.get(status, "Plugged in, not charging"))
+        time_ = f"{int(hours)} h {int(hours % 1 * 60):02d} min " + ("left" if status == "Discharging" else "until full") if 0 < hours < 48 else ""
+        self.facts.set_text(", ".join(filter(None, (time_, f"{watts:.0f} W" if watts > 0.5 else "", f"holds {full / new * 100:.0f}% of what it did when new" if new else ""))))
+        try:
+            mode = POWER_MODE.read_text().strip()
+        except OSError:
+            mode = "auto"
+        for key, _, words in POWER:
+            mark(self.modes[key], "on", key == mode)
+            if key == mode:
+                self.words.set_text(words)
+
+
+class Alerts(Panel):
+    """The latest notifications. A click goes to the program that sent it."""
+    hover = False
+    width = 340
+    every = 2000
+
+    def build(self):
+        mark(self.body, "wide", True)
+        self.quiet = Switch(lambda on: run("dunstctl", "set-paused", "true" if on else "false", then=lambda *_: (run("pkill", "-RTMIN+11", "-x", "waybar"), self.refresh())))
+        self.rows = box(down=True, gap=2); self.shown = None
+        self.scroll = Gtk.ScrolledWindow(hscrollbar_policy=Gtk.PolicyType.NEVER, propagate_natural_height=True, max_content_height=430); self.scroll.add(self.rows)
+        self.none = text("Nothing new", "small", x=0.5)
+        self.clear_all = button("Clear all", lambda: run("dunstctl", "history-clear", then=lambda *_: self.refresh()), "link")
+        head, foot = box(text("Notifications", "head", grow=True), text("Do not disturb", "small"), self.quiet, gap=8), box(self.clear_all)
+        for w in (head, self.none, foot):
+            mark(w, "in", True)
+        for w in (head, self.none, self.scroll, foot):
+            self.body.add(w)
+
+    def refresh(self):
+        self.quiet.show_state(ask("dunstctl", "is-paused").strip() == "true")
+        try:
+            items = json.loads(ask("dunstctl", "history"))["data"][0][:25]
+        except (ValueError, KeyError, IndexError):
+            items = []
+        now = time.clock_gettime(time.CLOCK_BOOTTIME); found = []
+        plain = lambda s: " ".join(html.unescape(re.sub(r"<[^>]*>", "", s or "")).split())
+        for i in items:
+            i = {k: v.get("data") for k, v in i.items()}; ago = max(0, now - i.get("timestamp", 0) / 1e6)
+            when = "now" if ago < 60 else f"{int(ago // 60)} min" if ago < 3600 else f"{int(ago // 3600)} h" if ago < 86400 else f"{int(ago // 86400)} d"
+            found.append((i["id"], i.get("appname") or "", i.get("desktop_entry") or "", plain(i.get("summary")), plain(i.get("body")), when))
+        self.none.set_visible(not found); self.scroll.set_visible(bool(found)); self.clear_all.set_visible(bool(found))
+        if found != self.shown:
+            self.shown = found; clear(self.rows)
+            for i in found:
+                self.rows.add(self.row(*i))
+            self.rows.show_all()
+
+    def row(self, id_, app, entry, summary, body, when):
+        top = box(text(summary or app, "head", grow=True), text(when, "small"), gap=8); top.set_hexpand(True)
+        inside = box(top, down=True, gap=1); inside.set_hexpand(True)
+        if body:
+            inside.add(text(body, "small", wrap=2))
+        go = button(inside, lambda: self.go(app, entry), "row"); go.set_hexpand(True); go.set_tooltip_text(app)
+        gone = button(text(I["x"], "icon", "dim"), lambda: run("dunstctl", "history-rm", str(id_), then=lambda *_: self.refresh()), "round"); gone.set_valign(Gtk.Align.CENTER)
+        return box(go, gone, gap=2)
+
+    def go(self, app, entry):
+        """To the program's window, the one used last if it has several, or start it."""
+        names = {n.lower() for n in (app, entry, entry.rsplit(".", 1)[-1]) if n}
+        windows = [c for c in json.loads(ask("hyprctl", "clients", "-j") or "[]") if c["class"].lower() in names or c["class"].lower().rsplit(".", 1)[-1] in names]
+        panels.close()
+        if windows:
+            run("hyprctl", "dispatch", 'hl.dsp.focus({ window = "address:%s" })' % min(windows, key=lambda c: c["focusHistoryID"])["address"])
+        elif entry:
+            launch("gtk-launch", entry)
+
+
+class Music(Panel):
+    width = 380
+    every = 250
+    FILE = RUN / "waybar-island.json"
+
+    def build(self):
+        self.cover = Gtk.Image(valign=Gtk.Align.START); self.path = 0
+        self.title, self.artists = text("", "title", wrap=2), text("", wrap=3)
+        self.album, self.facts = text("", "small", wrap=2), text("", "small", grow=True)
+        self.explicit = text("Explicit", "badge")
+        self.bar = Gtk.ProgressBar(); self.at, self.total = text("", "small"), text("", "small", x=1.0, grow=True)
+        self.lines = [text("", "lyric", wrap=2) for _ in range(4)]
+        side = box(self.title, self.artists, self.album, box(self.explicit, self.facts, gap=6), down=True, gap=3); side.set_hexpand(True)
+        self.words = box(*self.lines, down=True, gap=3)
+        self.likes, self.asking, self.track, self.undo = {}, set(), None, None
+        self.heart, self.heart_words = text(I["heart"], "icon"), text("Like")
+        self.like_button = button(box(self.heart, self.heart_words, gap=4), self.like, "tall")
+        self.tools = box(self.like_button, button(box(text(I["ban"], "icon"), text("Block song"), gap=4), self.block_song, "tall"),
+                         button(box(text(I["ban"], "icon"), text("Block artist"), gap=4), self.block_artist, "tall"), gap=6)
+        self.pick, self.pick_shown = box(down=True, gap=2), None
+        self.said, self.undo_button = text("", "small", grow=True), button("Undo", self.take_back, "link")
+        self.told = box(self.said, self.undo_button, gap=8)
+        self.list_link = button("", self.show_list, "link"); self.list = box(down=True, gap=1)
+        self.name = Gtk.Entry(placeholder_text="Block an artist by name", hexpand=True); self.name.connect("activate", lambda e: self.add_name())
+        self.listing = box(self.list, box(self.name, button("Block", self.add_name, "main"), gap=6), down=True, gap=6)
+        for w in (self.pick, self.told, self.listing):
+            w.show_all(); w.set_no_show_all(True); w.hide()
+        self.more = Gtk.Grid(column_spacing=10, row_spacing=3); self.more_shown = None
+        self.body.add(box(self.cover, side, gap=14)); self.body.add(self.more)
+        self.body.add(box(self.bar, box(self.at, self.total), down=True, gap=3))
+        self.body.add(box(self.tools, self.pick, self.told, self.list_link, self.listing, down=True, gap=6))      # above the lyrics, whose height changes
+        self.body.add(self.words)
+
+    def open(self):
+        for w in (self.pick, self.told, self.listing):
+            w.hide()
+        self.asking.clear()
+        return Panel.open(self)
+
+    def show_more(self, s):
+        """Everything known about the song, two facts to a row."""
+        date = s.get("released") or s.get("year") or ""
+        try:
+            day = datetime.date.fromisoformat(date); date = f"{day.day} {day:%B %Y}"
+        except ValueError:
+            pass
+        number = f"{s['number']}" + (f", disc {s['disc']}" if (s.get("disc") or 1) > 1 else "") if s.get("number") else ""
+        language = ", ".join(LANGUAGES.get(code, code) for code in s.get("languages") or [] if code != "zxx")
+        facts = [f for f in (("Released", date), ("Track", number), ("Label", s.get("label")), ("Popularity", f"{s['popularity']} of 100" if s.get("popularity") else ""),
+                             ("Language", language), ("ISRC", s.get("isrc"))) if f[1]]
+        if facts != self.more_shown:
+            self.more_shown = facts; clear(self.more)
+            for i, (name, words) in enumerate(facts):
+                value = text(str(words)); value.set_ellipsize(Pango.EllipsizeMode.END); value.set_max_width_chars(20 if i % 2 == 0 else 13); value.set_hexpand(i % 2 == 0)
+                self.more.attach(text(name, "small"), i % 2 * 2, i // 2, 1, 1); self.more.attach(value, i % 2 * 2 + 1, i // 2, 1, 1)
+            self.more.show_all()
+        self.more.set_visible(bool(facts))
+
+    # -- Liked Songs, through spotify-like --
+
+    def like(self):
+        track = self.track
+        if self.likes.get(track) == "nobody":                      # not signed in yet: that needs a few steps, in a window of its own
+            return launch("kitty", "--class", "spotify-like", "--title", "Connect Spotify", "-e", "bash", "-c", 'spotify-like connect; read -rsn1 -p "  Press any key to close."')
+        if track and self.likes.get(track) in ("yes", "no"):
+            was = self.likes[track]; self.likes[track] = "no" if was == "yes" else "yes"; self.show_like()
+            def then(worked, words):
+                if not worked:
+                    self.likes[track] = was; self.tell(words.splitlines()[-1] if words else "Spotify did not answer")
+                self.show_like()
+            run("spotify-like", "add" if was == "no" else "remove", track, then=then)
+
+    def show_like(self):
+        track = self.track; know = self.likes.get(track)
+        self.like_button.set_visible(bool(track))
+        self.heart.set_text(I["loved" if know == "yes" else "heart"]); mark(self.heart, "loved", know == "yes"); self.heart_words.set_text("Liked" if know == "yes" else "Like")
+        if track and know in (None, "nobody") and track not in self.asking:
+            self.asking.add(track)
+            def then(worked, words):
+                self.likes[track] = words if worked and words in ("yes", "no") else "nobody" if "sign" in words.lower() else None
+                self.show_like()
+            run("spotify-like", "has", track, then=then)
+
+    # -- never play these (waybar-island skips them) --
+
+    def blocked(self):
+        try:
+            got = json.loads(BLOCKED.read_text())
+        except (OSError, ValueError):
+            got = {}
+        return {"artists": list(got.get("artists", [])), "songs": list(got.get("songs", []))}
+
+    def block(self, kind, what, on=True):
+        all_ = self.blocked()
+        all_[kind] = [x for x in all_[kind] if x != what] + ([what] if on else [])
+        BLOCKED.parent.mkdir(parents=True, exist_ok=True)
+        new = BLOCKED.with_suffix(".new"); new.write_text(json.dumps(all_, ensure_ascii=False, indent=1)); os.replace(new, BLOCKED)
+        self.pick.hide(); self.fill_list()
+        if on:
+            self.undo = kind, what; self.tell(f"{what if kind == 'artists' else what['title']} will not play again", True)
+
+    def tell(self, words, undo=False):
+        self.said.set_text(words); self.undo_button.set_visible(undo); self.told.show()
+
+    def take_back(self):
+        self.told.hide(); self.block(*self.undo, on=False)
+
+    def block_artist(self):
+        names = self.artist_names
+        if len(names) == 1:
+            return self.block("artists", names[0])
+        clear(self.pick); self.pick.add(text("Which one?", "small"))
+        for n in names:
+            self.pick.add(button(text(n), lambda n=n: self.block("artists", n), "row"))
+        for c in self.pick.get_children():
+            c.show_all()
+        self.pick.set_visible(not self.pick.get_visible())
+
+    def block_song(self):
+        """Only this song, and only here: whether it is in Liked Songs stays as it is."""
+        self.block("songs", {"title": self.song_title, "artist": self.artist_names[0]})
+
+    def show_list(self):
+        if self.listing.get_visible():
+            self.listing.hide(); self.typing(False); self.held = False; panels.catch.hide()
+        else:
+            self.fill_list(); self.listing.show(); panels.hold(self, self.monitor); self.name.grab_focus()
+
+    def fill_list(self):
+        clear(self.list); all_ = self.blocked()
+        for kind, what in [("artists", a) for a in all_["artists"]] + [("songs", s) for s in all_["songs"]]:
+            words = what if kind == "artists" else f"{what['title']}, {what['artist']}"
+            self.list.add(box(text(words, grow=True), button("Allow again", lambda k=kind, w=what: self.block(k, w, False), "link"), gap=8))
+        for c in self.list.get_children():
+            c.show_all()
+
+    def add_name(self):
+        name = " ".join(self.name.get_text().split()); self.name.set_text("")
+        if name:
+            self.block("artists", name)
+
+    def state(self):
+        try:
+            return json.loads(self.FILE.read_text())
+        except (OSError, ValueError):
+            return {}
+
+    def ready(self):
+        return bool(self.state().get("on"))
+
+    def refresh(self):
+        s = self.state()
+        if not s.get("on"):
+            return panels.close()
+        if s.get("cover") != self.path:
+            self.path = s.get("cover"); self.cover.set_visible(bool(self.path))
+            try:
+                pixels = GLib.Bytes.new(Path(self.path).read_bytes())
+                self.cover.set_from_pixbuf(rounded(GdkPixbuf.Pixbuf.new_from_bytes(pixels, GdkPixbuf.Colorspace.RGB, False, 8, 256, 256, 768), 112, 10))
+            except (OSError, TypeError):
+                self.cover.hide()
+        length = s.get("length") or 0
+        now = time.monotonic() - s["start"] if s.get("playing") else s.get("position", 0)
+        now = max(0, min(now, length or now))
+        clock = lambda t: f"{int(t) // 60}:{int(t) % 60:02d}"
+        track, self.track = self.track, s.get("track")
+        self.song_title, self.artist_names = s["title"], s.get("artists") or [s.get("artist", "")]
+        if track != self.track:
+            self.pick.hide()
+        self.show_like()
+        all_ = self.blocked(); n = len(all_["artists"]) + len(all_["songs"]); self.list_link.get_child().set_text(f"Blocked: {n}" if n else "Block by name")
+        self.title.set_text(s["title"]); self.artists.set_text(", ".join(s.get("artists") or [s.get("artist", "")]))
+        album = s.get("album", ""); self.album.set_text(album); self.album.set_visible(bool(album) and album != s["title"])
+        self.show_more(s)
+        self.facts.set_text(""); self.explicit.set_visible(bool(s.get("explicit")))
+        self.bar.set_fraction(now / length if length else 0); self.at.set_text(clock(now)); self.total.set_text(clock(length) if length else "")
+        lyrics = s.get("lyrics") or []
+        self.words.set_visible(bool(lyrics))
+        if lyrics:
+            here = max((i for i, (t, _) in enumerate(lyrics) if t <= now), default=-1)
+            for k, l in enumerate(self.lines):
+                i = max(here - 1, 0) + k
+                l.set_text(lyrics[i][1] or "♪" if i < len(lyrics) else ""); mark(l, "now", i == here)
+
+
+def rounded(pixbuf, side, r):
+    import cairo
+    surface = cairo.ImageSurface(cairo.FORMAT_ARGB32, side, side); c = cairo.Context(surface)
+    for x, y, a in ((side - r, r, -90), (side - r, side - r, 0), (r, side - r, 90), (r, r, 180)):
+        c.arc(x, y, r, a * 3.14159 / 180, (a + 90) * 3.14159 / 180)
+    c.clip()
+    Gdk.cairo_set_source_pixbuf(c, pixbuf.scale_simple(side, side, GdkPixbuf.InterpType.BILINEAR), 0, 0); c.paint()
+    return Gdk.pixbuf_get_from_surface(surface, 0, 0, side, side)
+
+
+class Network(Panel):
+    hover = False
+    width = 340
+
+    def build(self):
+        mark(self.body, "wide", True)
+        self.nm = NM.Client.new(None)
+        self.system = Gio.bus_get_sync(Gio.BusType.SYSTEM)
+        self.system.signal_subscribe("org.bluez", None, None, None, None, Gio.DBusSignalFlags.NONE, lambda *_: self.soon())
+        self.nm.connect("notify", lambda *_: self.soon())
+        self.waiting = 0; self.shown = {}; self.busy = {}; self.pings = {}; self.choosing = False; self.secret = None
+
+        def section(sign, name, switch):
+            return box(text(sign, "icon"), text(name, "head", grow=True), switch, gap=8)
+        def rows(limit):
+            inner = box(down=True, gap=1); scroll = Gtk.ScrolledWindow(hscrollbar_policy=Gtk.PolicyType.NEVER, propagate_natural_height=True, max_content_height=limit)
+            scroll.add(inner); return scroll, inner
+
+        self.wifi_on = Switch(lambda on: run("nmcli", "radio", "wifi", "on" if on else "off", then=self.failed))
+        self.wifi_scroll, self.wifi = rows(168)
+        self.entry = Gtk.Entry(visibility=False, input_purpose=Gtk.InputPurpose.PASSWORD, hexpand=True)
+        self.entry.connect("activate", lambda e: self.join())
+        self.entry_note = text("", "small", wrap=2)
+        self.asking = box(self.entry_note, box(self.entry, button("Connect", self.join, "main"), gap=6), down=True, gap=4)
+        self.note = text("", "small", "bad", wrap=3)
+
+        self.spot_on = Switch(self.switch_spot)
+        self.spot_note = text("", "small", wrap=3)
+        self.spot_name, self.spot_word = text("", grow=True), text("", "small")
+        self.spot_code = Gtk.Image(halign=Gtk.Align.START)
+        self.spot_links = box(button("Show code to scan", self.show_code, "link"), button("Change name or password", lambda: self.edit_spot(True), "link"), gap=12)
+        self.new_name, self.new_word = Gtk.Entry(placeholder_text="Name", hexpand=True, max_length=32), Gtk.Entry(placeholder_text="Password, 8 or more", hexpand=True, max_length=63)
+        for e in (self.new_name, self.new_word):
+            e.connect("activate", lambda e: self.save_spot())
+        self.spot_edit = box(self.new_name, box(self.new_word, button("Save", self.save_spot, "main"), gap=6), down=True, gap=4)
+        self.spot_setup = button("Set up the hotspot", lambda: launch("kitty", "--class", "hotspot-setup", "--title", "Set up the hotspot", "-e", "bash", "-c",
+                                 'echo "The hotspot needs your password once."; sudo bash ~/.local/share/hotspot/install.sh; read -rsn1 -p "Press any key to close."'), "main")
+        self.spot_setup.set_halign(Gtk.Align.START)
+
+        self.blue_on = Switch(lambda on: run("bluetoothctl", "power", "on" if on else "off", then=self.failed))
+        self.blue_scroll, self.blue = rows(131)
+
+        self.safe_on = Switch(lambda on: run("game-mode", "safe", "on" if on else "off", then=self.failed))
+        self.safe_note = text("", "small", wrap=2)
+        self.site = Gtk.Entry(placeholder_text="example.com", hexpand=True); self.site.connect("activate", lambda e: self.unblock())
+        self.unblocking = box(self.site, button("Unblock", self.unblock, "main"), gap=6)
+        self.safe_links = box(button("Unblock a site", lambda: self.show_site(True), "link"),
+                              button("Statistics", lambda: launch("kitty", "--class", "game-mode-stats", "--title", "Safe mode stats", "-e", "game-mode", "stats"), "link"), gap=12)
+
+        self.modes = {}
+        strip = box(cls="strip"); strip.set_homogeneous(True)
+        for mode, sign, name in (("", "globe", "Normal"), ("chesscom", "chesscom", "Chess.com"), ("lichess", "lichess", "Lichess"), ("focus", "focus", "Focus")):
+            self.modes[mode] = button(box(text(I[sign], "icon", x=0.5), text(name, "tiny", x=0.5), down=True, gap=2), lambda m=mode: self.choose(m), "mode"); strip.add(self.modes[mode])
+        self.mode_note = text("", "small", wrap=2)
+        self.apps_scroll, self.apps = rows(140)
+
+        self.ping_net, self.ping_router = text("", "value"), text("", "value")
+        self.ping_name = text("Internet", "small")
+        self.table = Gtk.Grid(column_spacing=14, row_spacing=3); self.since = text("", "small")
+
+        for part in (
+            box(section(I["wifi"], "Wi-Fi", self.wifi_on), self.wifi_scroll, self.asking, self.note, down=True, gap=4),
+            box(section(I["hotspot"], "Hotspot", self.spot_on), self.spot_note, box(self.spot_name, self.spot_word, gap=8), self.spot_links, self.spot_code, self.spot_edit, self.spot_setup, down=True, gap=4),
+            box(section(I["bluetooth"], "Bluetooth", self.blue_on), self.blue_scroll, down=True, gap=4),
+            box(section(I["shield"], "Safe mode", self.safe_on), self.safe_note, self.safe_links, self.unblocking, down=True, gap=4),
+            box(text("Mode", "head"), strip, self.mode_note, self.apps_scroll, down=True, gap=6),
+            box(text("Ping", "head", grow=True), self.ping_name, self.ping_net, text("Router", "small"), self.ping_router, gap=8),
+            box(box(text("Data used", "head", grow=True), self.since), self.table, down=True, gap=6),
+            box(button("Network settings", lambda: launch("nm-connection-editor"), "link"), button("Pair a device", lambda: launch("blueman-manager"), "link"), gap=12),
+        ):
+            part.get_style_context().add_class("part"); self.body.add(part)
+            for c in part.get_children():                      # the lists reach further out, so their rows can be highlighted
+                if not isinstance(c, Gtk.ScrolledWindow) and part.get_orientation() == Gtk.Orientation.VERTICAL:
+                    c.get_style_context().add_class("in")
+                elif not isinstance(c, Gtk.ScrolledWindow):
+                    mark(part, "flat", True)
+
+    def open(self):
+        self.asking.hide(); self.unblocking.hide(); self.note.hide(); self.apps_scroll.hide(); self.spot_edit.hide(); self.spot_code.hide()
+        self.choosing = False; self.secret = None; self.pings = {}; self.asked = time.monotonic()
+        usage.count()
+        Panel.open(self)
+        self.pinging = threading.Event()
+        threading.Thread(target=self.measure, args=(self.pinging,), daemon=True).start()
+        return True
+
+    def close(self):
+        if getattr(self, "pinging", None):
+            self.pinging.set()
+        Panel.close(self)
+
+    # -- ping: measured only while the panel is open --
+
+    def measure(self, stop):
+        """Three quick ones, then one every two seconds. Looking for other networks disturbs the measurement, so that comes after."""
+        rounds = 0
+        while not stop.is_set():
+            mode = current()[0]
+            host, name = {"chesscom": ("www.chess.com", "Chess.com"), "lichess": ("lichess.org", "Lichess")}.get(mode, ("1.1.1.1", "Internet"))
+            router = (re.search(r"via (\S+)", ask("ip", "route", "get", "1.1.1.1")) or [None, None])[1]
+            def one(key, target):
+                m = re.search(r"time=([\d.]+)", ask("ping", "-n", "-c", "1", "-W", "1", target)) if target else None
+                self.pings.setdefault(key, []).append(float(m[1]) if m else None); self.pings[key] = self.pings[key][-5:]
+            if self.pings.get("name") != name:
+                self.pings = {"name": name}
+            both = [threading.Thread(target=one, args=a) for a in (("net", host), ("router", router))]
+            [t.start() for t in both]; [t.join() for t in both]
+            GLib.idle_add(lambda: self.show_pings() and False)
+            rounds += 1
+            if rounds == 3 and not DRY and not mode:
+                GLib.idle_add(lambda: self.scan() and False)
+            stop.wait(0.15 if rounds < 3 else 2)
+
+    def show_pings(self):
+        self.ping_name.set_text(self.pings.get("name", "Internet"))
+        for key, label, fine, slow in (("net", self.ping_net, 80, 200), ("router", self.ping_router, 15, 60)):
+            got = self.pings.get(key) or []; good = [g for g in got if g is not None]
+            mean = sum(good) / len(good) if good else None
+            label.set_text("no answer" if got and mean is None else f"{mean:.0f} ms" if mean else "…")
+            for c, on in (("good", mean and mean < fine), ("warn", mean and fine <= mean < slow), ("bad", got and (mean is None or mean >= slow))):
+                mark(label, c, bool(on))
+
+    def scan(self):
+        w = self.card()
+        if w:
+            w.request_scan_async(None, lambda d, r: None)
+
+    # -- what is on --
+
+    def soon(self):
+        if self.window.get_visible() and not self.waiting:
+            self.waiting = GLib.timeout_add(120, self.later)
+
+    def later(self):
+        self.waiting = 0; self.refresh()
+        return False
+
+    def failed(self, worked, words):
+        if not worked:
+            self.note.set_text(words.splitlines()[-1] if words else "That did not work"); self.note.show()
+        self.refresh()
+
+    def card(self):
+        return next((d for d in self.nm.get_devices() if d.get_device_type() == NM.DeviceType.WIFI), None)
+
+    def fill(self, name, holder, items, make):
+        """Rebuild a list only when something in it has changed: the pointer may be on it."""
+        if self.shown.get(name) != items:
+            self.shown[name] = items; clear(holder)
+            for i in items:
+                holder.add(make(*i))
+            holder.show_all()
+
+    def refresh(self):
+        self.show_wifi(); self.show_spot(); self.show_blue(); self.show_modes(); self.show_usage()
+
+    def show_wifi(self):
+        self.wifi_on.show_state(self.nm.wireless_get_enabled())
+        items, card = [], self.card()
+        for d in self.nm.get_devices():
+            if d.get_device_type() == NM.DeviceType.ETHERNET and d.get_state() == NM.DeviceState.ACTIVATED:
+                items.append(("cable", d.get_active_connection().get_id(), "ethernet", "Connected by cable", "", True))
+        if card and self.nm.wireless_get_enabled():
+            here, state, best = card.get_active_access_point(), card.get_state(), {}
+            saved = {}
+            for c in self.nm.get_connections():
+                w = c.get_setting_wireless()
+                if w and w.get_ssid():
+                    saved.setdefault(w.get_ssid().get_data(), c.get_uuid())
+            for ap in card.get_access_points():
+                ssid = ap.get_ssid() and ap.get_ssid().get_data()
+                if ssid and (ssid not in best or ap.get_strength() > best[ssid].get_strength()):
+                    best[ssid] = ap
+            mine = here.get_ssid().get_data() if here and here.get_ssid() else None
+            order = sorted(best, key=lambda s: (s != mine, s not in saved, -best[s].get_strength()))
+            for ssid in order[:14]:
+                ap = here if ssid == mine else best[ssid]; q = ap.get_strength()
+                open_ = not (ap.get_flags() & getattr(NM, "80211ApFlags").PRIVACY or int(ap.get_rsn_flags()) or int(ap.get_wpa_flags()))
+                words = ("Connected" if state == NM.DeviceState.ACTIVATED else "Connecting…") if ssid == mine else ""
+                if ssid == mine and words == "Connected":
+                    words = f"{'5' if ap.get_frequency() > 4000 else '2.4'} GHz, signal {q}%"
+                items.append((ssid, NM.utils_ssid_to_utf8(ssid), "wifi" if q >= 65 else "wifi2" if q >= 35 else "wifi1", words, "" if open_ or ssid in saved else "lock", ssid == mine, saved.get(ssid)))
+        self.fill("wifi", self.wifi, items, self.wifi_row); self.wifi_scroll.set_visible(bool(items))
+
+    def wifi_row(self, key, name, sign, words, lock, on, uuid=None):
+        inside = box(text(name, grow=True), down=True)
+        if words:
+            inside.add(text(words, "small"))
+        inside.set_hexpand(True)
+        b = button(box(text(I[sign], "icon"), inside, text(I["check"] if on else I.get(lock, ""), "icon", "dim"), gap=8), lambda: self.pick(key, name, lock, on, uuid), "row")
+        mark(b, "on", on)
+        return b
+
+    def pick(self, ssid, name, lock, on, uuid):
+        self.note.hide(); self.asking.hide(); self.typing(False)
+        if on or ssid == "cable":
+            return
+        if uuid:
+            run("nmcli", "connection", "up", "uuid", uuid, then=self.failed)
+        elif lock:
+            self.secret = ssid; self.entry_note.set_text(f"Password for {name}"); self.entry.set_text("")
+            self.asking.show(); self.typing(True); self.entry.set_can_focus(True); self.entry.grab_focus()
+        else:
+            self.secret = ssid; self.join()
+
+    def join(self):
+        ssid, word, card = self.secret, self.entry.get_text(), self.card()
+        self.asking.hide(); self.typing(False); self.entry.set_text("")
+        ap = card and max((a for a in card.get_access_points() if a.get_ssid() and a.get_ssid().get_data() == ssid), key=lambda a: a.get_strength(), default=None)
+        if DRY:
+            Path(DRY).open("a").write(f"join {ssid} with a password of {len(word)} characters\n"); return
+        if not ap:
+            return self.failed(False, "That network is out of reach now")
+        new = NM.SimpleConnection.new()
+        if word:
+            s = NM.SettingWirelessSecurity.new(); s.set_property("key-mgmt", "sae" if int(ap.get_rsn_flags()) & 0x400 and not int(ap.get_rsn_flags()) & 0x100 else "wpa-psk")
+            s.set_property("psk", word); new.add_setting(s)
+        def done(client, result):
+            try:
+                active = client.add_and_activate_connection_finish(result)
+            except GLib.Error as e:
+                return self.failed(False, e.message)
+            joined = []
+            def changed(a, state, why):
+                if state == NM.ActiveConnectionState.ACTIVATED:
+                    joined.append(1)
+                elif state == NM.ActiveConnectionState.DEACTIVATED and not joined:      # do not keep a network that never worked
+                    c = a.get_connection(); c and c.delete_async(None, lambda *_: None)
+                    self.failed(False, "Could not connect. Is the password right?")
+            active.connect("state-changed", changed); self.keep_active = active
+        self.nm.add_and_activate_connection_async(new, card, ap.get_path(), None, done)
+
+    # -- hotspot: the work is done by hotspot.service --
+
+    def spot(self):
+        """Name and password; made up the first time."""
+        try:
+            s = json.loads(HOTSPOT.read_text()); return str(s["name"]), str(s["password"])
+        except (OSError, ValueError, KeyError, TypeError):
+            import secrets
+            return self.keep_spot(socket.gethostname()[:32] or "Laptop", "".join(secrets.choice("abcdefghjkmnpqrstuvwxyz23456789") for _ in range(10)))
+
+    def keep_spot(self, name, word):
+        new = HOTSPOT.with_suffix(".new")
+        with os.fdopen(os.open(new, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as f:
+            json.dump({"name": name, "password": word}, f)
+        os.replace(new, HOTSPOT)
+        return name, word
+
+    def switch_spot(self, on):
+        if on and not self.nm.wireless_get_enabled():
+            return self.failed(False, "Switch Wi-Fi on first")
+        self.spot(); self.note.hide(); self.spot_asked = time.monotonic()
+        run("systemctl", "start" if on else "stop", "hotspot.service", then=self.failed)
+
+    def show_spot(self):
+        ready, on = Path("/etc/systemd/system/hotspot.service").exists() or bool(DRY), (UNITS / "hotspot.service").is_dir()
+        try:
+            s = json.loads(Path("/run/hotspot/status.json").read_text())
+        except (OSError, ValueError):
+            s = {}
+        state = s.get("state") if on or s.get("state") == "failed" else "off"
+        name, word = self.spot()
+        self.spot_on.set_visible(ready); self.spot_on.show_state(on); self.spot_setup.set_visible(not ready)
+        words = "Shares this laptop's internet while it stays on Wi-Fi"
+        if state == "starting":
+            words = "Starting…"
+        elif state == "failed":
+            words = s.get("why", "It did not start")
+        elif state == "on":
+            guests = s.get("guests", []); words = f"On, {s.get('band')}. " + ("Connected: " + ", ".join(guests) if guests else "Nobody is connected yet")
+            if current()[0]:
+                words += ". Its guests are offline while a mode is on"
+        self.spot_note.set_text(words); mark(self.spot_note, "bad", state == "failed")
+        self.spot_name.set_text(name); self.spot_word.set_text(word)
+        for w in (self.spot_name.get_parent(), self.spot_links):
+            w.set_visible(ready and not self.spot_edit.get_visible())
+
+    def show_code(self):
+        if self.spot_code.get_visible():
+            return self.spot_code.hide()
+        name, word = (re.sub(r'([\\;,:"])', r"\\\1", x) for x in self.spot())
+        try:
+            png = subprocess.run(["qrencode", "-t", "PNG", "-s", "4", "-m", "2", "-o", "-", f"WIFI:T:WPA;S:{name};P:{word};;"], capture_output=True, timeout=3).stdout
+            loader = GdkPixbuf.PixbufLoader(); loader.write(png); loader.close(); self.spot_code.set_from_pixbuf(loader.get_pixbuf()); self.spot_code.show()
+        except (OSError, subprocess.TimeoutExpired, GLib.Error):
+            self.failed(False, "qrencode is not installed")
+
+    def edit_spot(self, on):
+        self.spot_edit.set_visible(on); self.spot_code.hide(); self.typing(on)
+        if on:
+            name, word = self.spot(); self.new_name.set_text(name); self.new_word.set_text(word); self.new_name.grab_focus()
+        self.show_spot()
+
+    def save_spot(self):
+        name, word = self.new_name.get_text().strip(), self.new_word.get_text()
+        if not 1 <= len(name.encode()) <= 32 or not 8 <= len(word) <= 63 or not all(32 <= ord(c) < 127 for c in word):
+            return self.failed(False, "The password needs 8 to 63 plain characters")
+        self.note.hide(); self.keep_spot(name, word); self.edit_spot(False)
+        if (UNITS / "hotspot.service").is_dir():                   # on: start again under the new name
+            run("systemctl", "stop", "hotspot.service", then=lambda *_: run("systemctl", "start", "hotspot.service", then=self.failed))
+
+    def show_blue(self):
+        def got(bus, result):
+            try:
+                things = bus.call_finish(result).unpack()[0]
+            except GLib.Error:
+                things = {}
+            power = any(t["org.bluez.Adapter1"]["Powered"] for t in things.values() if "org.bluez.Adapter1" in t)
+            self.blue_on.show_state(power)
+            items = []
+            for t in things.values():
+                d = t.get("org.bluez.Device1")
+                if power and d and d.get("Paired"):
+                    charge = t.get("org.bluez.Battery1", {}).get("Percentage")
+                    items.append((d["Address"], d.get("Alias", d["Address"]), d["Connected"], charge if d["Connected"] else None, self.busy.get(d["Address"], "")))
+            items.sort(key=lambda i: (not i[2], i[1].lower()))
+            self.fill("blue", self.blue, items, self.blue_row); self.blue_scroll.set_visible(bool(items))
+        self.system.call("org.bluez", "/", "org.freedesktop.DBus.ObjectManager", "GetManagedObjects", None, None, Gio.DBusCallFlags.NONE, 3000, None, got)
+
+    def blue_row(self, address, name, on, charge, busy):
+        def act():
+            self.busy[address] = "Disconnecting…" if on else "Connecting…"
+            def then(worked, words):
+                self.busy.pop(address, None); self.failed(worked or "Failed" not in words, f"{name} did not answer. Is it switched on?")
+            run("bluetoothctl", "disconnect" if on else "connect", address, then=then); self.show_blue()
+        words = busy or ("Connected" + (f", battery {charge}%" if charge is not None else "") if on else "")
+        b = button(box(text(name, grow=True), text(words, "small"), gap=8), act, "row"); mark(b, "on", on)
+        return b
+
+    # -- safe mode and the game modes --
+
+    def show_modes(self):
+        mode, safe = current()
+        for m, b in self.modes.items():
+            mark(b, "on", m == ("focus" if self.choosing else mode))
+        self.safe_on.show_state(safe); self.safe_links.set_visible(safe and not self.unblocking.get_visible())
+        words = "Blocks ads, adult and scam sites in every app"
+        if safe:
+            try:
+                n = json.loads(Path("/var/lib/safe-mode/stats.json").read_text())["days"].get(str(datetime.date.today()), {})
+                words = f"{sum(n.get(k, 0) for k in ('ads', 'adult', 'scam')):,} blocked today: {n.get('ads', 0):,} ads, {n.get('adult', 0):,} adult, {n.get('scam', 0):,} scam"
+            except (OSError, ValueError, KeyError):
+                pass
+        self.safe_note.set_text(words)
+        self.mode_note.set_text("Only this app may use the internet:" if self.choosing else
+                                {"": "Every app may use the internet", "focus": "Only one app may use the internet"}.get(mode, "Only this site may use the internet, for up to 3 hours"))
+
+    def show_site(self, on):
+        self.unblocking.set_visible(on); self.safe_links.set_visible(not on); self.typing(on)
+        if on:
+            self.site.set_text(""); self.site.grab_focus()
+
+    def unblock(self):
+        site = self.site.get_text().strip(); self.show_site(False)
+        if re.fullmatch(r"[A-Za-z0-9.:/_-]+", site) and not site.startswith("-"):
+            run("game-mode", "allow", site, then=self.failed)
+
+    def choose(self, mode):
+        self.choosing = mode == "focus"; self.apps_scroll.set_visible(self.choosing); self.note.hide()
+        if mode == "focus":
+            seen, rows = set(), []
+            for c in sorted(json.loads(ask("hyprctl", "clients", "-j") or "[]"), key=lambda c: c["focusHistoryID"]):
+                if c["mapped"] and c["pid"] > 0 and c["pid"] not in seen:
+                    seen.add(c["pid"]); rows.append((c["pid"], c["class"], c["title"]))
+            self.shown.pop("apps", None)
+            self.fill("apps", self.apps, rows, lambda pid, cls, title: button(box(text(cls or "App"), text(title, "small", grow=True), gap=8), lambda: self.only(pid), "row"))
+        elif mode != current()[0]:
+            run("game-mode", mode or "off", then=self.failed)
+        self.show_modes()
+
+    def only(self, pid):
+        self.choosing = False; self.apps_scroll.hide(); run("game-mode", "focus", str(pid), then=self.failed); self.show_modes()
+
+    # -- data used --
+
+    def show_usage(self):
+        rows = [(name, size(down), size(up), size(down + up)) for name, down, up in usage.table()]
+        if rows != self.shown.get("usage"):
+            self.shown["usage"] = rows; clear(self.table)
+            for y, row in enumerate([("", "Down", "Up", "Total")] + rows):
+                for x, words in enumerate(row):
+                    l = text(words, *(("small",) if y == 0 or x == 0 else ("number",)), x=1.0 if x else 0.0); l.set_hexpand(x == 0); self.table.attach(l, x, y, 1, 1)
+            self.table.show_all()
+        since = datetime.date.fromisoformat(usage.data["since"]); self.since.set_text(f"since {since.day} {since:%b}" if since > datetime.date.today().replace(day=1) else "")
+
+
+def current():
+    """(the game mode that is on or "", whether safe mode is on), from the kernel's list of running services."""
+    on = lambda unit: any((d / unit).is_dir() for d in (UNITS, UNITS / "system-game\\x2dmode.slice"))
+    return next((m for m in ("chesscom", "lichess", "focus") if on(f"game-mode@{m}.service")), ""), on("safe-mode.service")
+
+
+# ---------- Opening and closing ----------
+
+class Panels:
+    """At most one panel is open. Hover panels wait a moment before opening and before closing, so crossing the bar opens nothing."""
+    KINDS = {"network": Network, "sound": Sound, "screen": Screen, "music": Music, "battery": Battery, "alerts": Alerts}
+
+    def __init__(self):
+        self.made = {}; self.now = None; self.name = self.over = None; self.opening = 0; self.closing = 0
+        self.catch = Gtk.Window()                               # clear, behind a clicked panel: a click anywhere else closes it
+        self.catch.set_visual(self.catch.get_screen().get_rgba_visual()); self.catch.set_app_paintable(True)
+        GtkLayerShell.init_for_window(self.catch); GtkLayerShell.set_namespace(self.catch, "bar-panels-behind"); GtkLayerShell.set_layer(self.catch, GtkLayerShell.Layer.TOP)
+        GtkLayerShell.set_exclusive_zone(self.catch, -1); GtkLayerShell.set_margin(self.catch, GtkLayerShell.Edge.TOP, BAR)
+        for edge in (GtkLayerShell.Edge.TOP, GtkLayerShell.Edge.BOTTOM, GtkLayerShell.Edge.LEFT, GtkLayerShell.Edge.RIGHT):
+            GtkLayerShell.set_anchor(self.catch, edge, True)
+        self.catch.add_events(Gdk.EventMask.BUTTON_PRESS_MASK); self.catch.connect("button-press-event", lambda *_: self.close())
+
+    def stop(self, which):
+        if getattr(self, which):
+            GLib.source_remove(getattr(self, which)); setattr(self, which, 0)
+
+    def said(self, what, name, *where):
+        if name not in self.KINDS:
+            return
+        hover = self.KINDS[name].hover
+        self.over = name if what == "enter" else None if what == "leave" and self.over == name else self.over
+        if what == "leave":
+            self.stop("opening")
+            if self.now and self.name == name:
+                self.leave(self.now)
+        elif what == "enter" and hover and not (self.now and not self.now.hover):
+            if self.name == name:
+                return self.keep()
+            self.stop("opening")
+            self.opening = GLib.timeout_add(40 if self.now else 170, self.open_later, name, where)
+        elif what == "click":
+            if self.name == name:
+                return self.close() if not hover else self.keep()
+            self.open(name, where)
+
+    def open_later(self, name, where):
+        self.opening = 0; self.open(name, where)
+        return False
+
+    def open(self, name, where):
+        self.close()
+        panel = self.made.get(name) or self.made.setdefault(name, self.KINDS[name]())
+        monitor = panel.place(*where)
+        if not panel.hover:
+            GtkLayerShell.set_monitor(self.catch, monitor); self.catch.show()
+        if panel.open() is not False:
+            self.now, self.name = panel, name
+
+    def keep(self):
+        self.stop("closing")
+
+    def hold(self, panel, monitor):
+        """While something is typed in a hover panel it stays until Escape or a click elsewhere, like a clicked one."""
+        panel.held = True; panel.typing(True)
+        GtkLayerShell.set_monitor(self.catch, monitor); self.catch.show()
+
+    def leave(self, panel):
+        if panel.hover and panel is self.now and not self.closing:
+            self.closing = GLib.timeout_add(320, self.close_later)
+
+    def close_later(self):
+        """The pointer's arrivals and departures come from two programs, in any order; so look where it is now."""
+        self.closing = 0
+        if self.now and not (self.now.inside or self.now.held or self.over == self.name):
+            self.close()
+        return False
+
+    def close(self):
+        self.stop("opening"); self.stop("closing"); self.catch.hide()
+        if self.now:
+            self.now.close()
+        self.now = self.name = None
+
+
+# ---------- Looks: the bar's own colours, which follow the wallpaper ----------
+
+STYLE = """
+* { font-family: "Noto Sans", "Bar Icons", "JetBrainsMono Nerd Font"; font-size: 12px; text-shadow: none; box-shadow: none; outline: none; -gtk-icon-shadow: none; }
+window { background: transparent; }
+.panel { background: @main-bg; color: @main-fg; border: 1px solid alpha(@main-fg, 0.12); border-radius: 14px; padding: 14px; }
+.wide { padding: 14px 6px; } .in { margin: 0 8px; } .part.flat { padding-left: 8px; padding-right: 8px; }
+.part + .part { border-top: 1px solid alpha(@main-fg, 0.08); padding-top: 10px; }
+label { color: @main-fg; }
+.icon { font-family: "Bar Icons", "JetBrainsMono Nerd Font"; font-size: 11px; min-width: 18px; }
+.head { font-weight: 600; }
+.title { font-size: 15px; font-weight: 600; }
+.small { font-size: 11px; color: alpha(@main-fg, 0.62); }
+.tiny { font-size: 10px; }
+.dim { color: alpha(@main-fg, 0.6); }
+.off { color: alpha(@main-fg, 0.4); }
+.value { min-width: 34px; }
+.good { color: #a6e3a1; } .warn { color: #ffcc66; } .bad { color: #ff7b72; }
+.badge { font-size: 10px; background: alpha(@main-fg, 0.14); border-radius: 4px; padding: 0 5px; }
+.loved { color: #ff6b81; }
+.lyric { color: alpha(@main-fg, 0.45); } .lyric.now { color: @main-fg; font-weight: 600; }
+button { background: none; border: none; border-radius: 8px; padding: 5px 8px; min-height: 18px; min-width: 0; transition: background-color 0.15s ease; }
+button:hover { background: alpha(@main-fg, 0.09); }
+button:active { background: alpha(@main-fg, 0.16); }
+button.on { background: alpha(@main-fg, 0.07); }
+button.tall { padding: 7px 10px; margin: 0; background: alpha(@main-fg, 0.06); } button.tall:hover { background: alpha(@main-fg, 0.12); }
+button.round { padding: 4px; }
+button.link { padding: 2px 0; } button.link:hover { background: none; } button.link label { color: alpha(@main-fg, 0.62); font-size: 11px; } button.link:hover label { color: @main-fg; }
+button.main { background: @wb-act-bg; } button.main label { color: @wb-act-fg; font-weight: 600; }
+.strip { background: alpha(@main-fg, 0.06); border-radius: 10px; padding: 3px; }
+button.mode { padding: 6px 2px; border-radius: 8px; } button.mode.on { background: @wb-act-bg; } button.mode.on label { color: @wb-act-fg; }
+entry { background: alpha(@main-fg, 0.08); color: @main-fg; caret-color: @main-fg; border: 1px solid alpha(@main-fg, 0.12); border-radius: 8px; padding: 4px 8px; min-height: 20px; }
+entry:focus { border-color: alpha(@wb-act-bg, 0.7); }
+switch { background: alpha(@main-fg, 0.16); border: none; border-radius: 10px; min-height: 18px; min-width: 32px; }
+switch:checked { background: @wb-act-bg; }
+switch slider { background: @main-fg; border: none; border-radius: 7px; min-width: 14px; min-height: 14px; margin: 2px; } switch:checked slider { background: @wb-act-fg; }
+switch image { color: transparent; -gtk-icon-source: none; }
+scale { padding: 6px 4px; } scale trough { background: alpha(@main-fg, 0.14); border: none; border-radius: 3px; min-height: 5px; }
+scale highlight { background: @wb-act-bg; border: none; border-radius: 3px; min-height: 5px; } scale slider { background: @main-fg; border: none; border-radius: 7px; min-width: 13px; min-height: 13px; margin: -5px; }
+progressbar trough, progressbar progress { min-height: 3px; border: none; border-radius: 2px; } progressbar trough { background: alpha(@main-fg, 0.14); } progressbar progress { background: @wb-act-bg; }
+scrolledwindow, viewport { background: none; border: none; } scrolledwindow undershoot, scrolledwindow overshoot { background: none; }
+scrollbar { background: none; border: none; } scrollbar slider { background: alpha(@main-fg, 0.25); min-width: 3px; border: none; border-radius: 2px; margin: 0; }
+"""
+COLOURS = HOME / ".config/waybar/colors.css"
+
+
+def dress(css):
+    try:
+        colours = COLOURS.read_text()
+    except OSError:
+        colours = "@define-color main-bg #11111b; @define-color main-fg #cdd6f4; @define-color wb-act-bg #a6adc8; @define-color wb-act-fg #313244;"
+    try:
+        css.load_from_data((colours + STYLE).encode())
+    except GLib.Error as e:
+        print("bar-panels: style:", e.message, file=sys.stderr)
+
+
+def main():
+    global panels, usage
+    ctypes.CDLL(None).prctl(15, b"bar-panels", 0, 0, 0)            # the name session-helpers and pgrep know it by
+    lock = open(RUN / "bar-panels.lock", "w")
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        sys.exit("bar-panels: already running")
+    Gtk.init()
+    Gtk.Settings.get_default().set_property("gtk-theme-name", "Adwaita")
+    css = Gtk.CssProvider(); Gtk.StyleContext.add_provider_for_screen(Gdk.Screen.get_default(), css, 900); dress(css)
+    watch = Gio.File.new_for_path(str(COLOURS)).monitor_file(Gio.FileMonitorFlags.WATCH_MOVES, None); watch.connect("changed", lambda *_: dress(css))
+    usage = Usage(); usage.count()
+    panels = Panels()
+
+    def heard(service, link, source):
+        def read(stream, result):
+            try:
+                line = stream.read_line_finish_utf8(result)[0]
+            except GLib.Error:
+                line = None
+            words = (line or "").split()
+            if len(words) == 6 and all(re.fullmatch(r"-?\d+", w) for w in words[2:]):
+                panels.said(words[0], words[1], *map(int, words[2:]))
+            link.close_async(GLib.PRIORITY_DEFAULT, None, None)
+        Gio.DataInputStream.new(link.get_input_stream()).read_line_async(GLib.PRIORITY_DEFAULT, None, read)
+        return True
+    SOCKET.unlink(missing_ok=True)
+    service = Gio.SocketService.new()
+    service.add_address(Gio.UnixSocketAddress.new(str(SOCKET)), Gio.SocketType.STREAM, Gio.SocketProtocol.DEFAULT, None)
+    service.connect("incoming", heard); service.start()
+
+    def minute():
+        usage.count(); run("game-mode")                            # its own upkeep: says so when a mode ended, renews old block lists
+        return True
+    GLib.timeout_add_seconds(60, minute)
+    for number in (2, 15):
+        signal.signal(number, lambda *_: (usage.count(), Gtk.main_quit()))
+    Gtk.main()
+
+
+main()

@@ -8,7 +8,7 @@ hl.env("HYPRCURSOR_SIZE", "24")
 
 -- Toolkits on Wayland
 hl.env("QT_QPA_PLATFORM", "wayland;xcb")
-hl.env("QT_QPA_PLATFORMTHEME", "qt6ct")
+hl.env("QT_QPA_PLATFORMTHEME", "kde")          -- Qt and KDE programs take their look from ~/.config/kdeglobals
 hl.env("QT_WAYLAND_DISABLE_WINDOWDECORATION", "1")
 hl.env("QT_AUTO_SCREEN_SCALE_FACTOR", "1")
 hl.env("GDK_SCALE", "1")

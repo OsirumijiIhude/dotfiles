@@ -1,12 +1,61 @@
-#!/bin/sh
-# Start the bar and keep what it prints: GTK reports drawing failures there, and without a log they are lost.
+#!/usr/bin/env bash
+# Start the bar and keep it running: if it exits for any reason, it is back about a second later.
+#
+#   waybar-start            start it (does nothing if it is already being kept)
+#   waybar-start restart    restart the bar, for example after changing its config
+#   waybar-start stop       stop it for good, until the next waybar-start
+#
+# Why it can die: when memory runs out the kernel picks something to kill. On 24 Dec 2026 that was the message bus (D-Bus),
+# and everything connected to it left: the bar, notifications, the idle lock and the tray programs. So after the bus has been
+# replaced this also brings those back (session-helpers).
+#
+# If the bar keeps dying young, it is started without its native parts (BAR_PLAIN=1), in case that is the reason.
 # Log: ~/.local/state/waybar/waybar.log (at 5 MB it becomes waybar.log.old).
-dir="$HOME/.local/state/waybar"
-log="$dir/waybar.log"
+run=${XDG_RUNTIME_DIR:-/run/user/$UID}
+dir="$HOME/.local/state/waybar"; log="$dir/waybar.log"
+exec 9>> "$run/bar-keeper.lock"                         # held by the keeper, and holds its process id
+case "${1:-}" in
+stop)    touch "$run/bar-stopped"; flock -n 9 || kill "$(< "$run/bar-keeper.lock")"; pkill -u "$UID" -x waybar; exit 0 ;;
+restart) touch "$run/bar-restart"; pkill -u "$UID" -x waybar ;;                   # its keeper starts it again; without one, this becomes the keeper
+esac
+rm -f "$run/bar-stopped"
+flock -n 9 || exit 0
+echo $$ > "$run/bar-keeper.lock"
+read -r desktop < "$run/hypr/$HYPRLAND_INSTANCE_SIGNATURE/hyprland.lock"       # process id of this session's Hyprland
 mkdir -p "$dir"
-[ "$(stat -c %s "$log" 2>/dev/null || echo 0)" -gt 5000000 ] && mv -f "$log" "$log.old"
-echo "=== started $(date '+%F %T')" >> "$log"
-# style.css needs the media island's colours; on a new machine nothing has written them yet.
-theme="$HOME/.config/waybar/island-theme.css"
-[ -e "$theme" ] || printf '@define-color island-%s;\n' 'accent @main-fg' 'on-accent @main-bg' 'bg @main-bg' > "$theme"
-exec waybar >> "$log" 2>&1
+rm -f "$run/bar-restart"
+trap : USR1 USR2 $(seq 34 64)                          # "pkill -RTMIN+8 waybar" and the like reach this script too: never die of them
+say() { echo "=== $(date '+%F %T') $*" >> "$log"; }
+bus() { timeout 3 busctl --user call org.freedesktop.DBus /org/freedesktop/DBus org.freedesktop.DBus GetId 2>/dev/null; }
+
+cd "$HOME" || exit 1                                    # the native widget is found from here (config.jsonc: module_path)
+# Build the native parts (song, graphs, workspaces) if one is missing or its source is newer. If that fails the bar runs without it.
+widget=.local/share/waybar-island
+if [ -x "$widget/build" ] && { [ "$widget/island.c" -nt .local/lib/waybar/island.so ] || [ "$widget/bar.c" -nt .local/lib/waybar/bar.so ]; }; then say "building the native parts"; "$widget/build" >> "$log" 2>&1 9>&-; fi
+known_bus=$(bus); young=0
+while :; do
+    [ "$(stat -c %s "$log" 2>/dev/null || echo 0)" -gt 5000000 ] && mv -f "$log" "$log.old"
+    say started
+    began=$SECONDS
+    if [ "$young" -ge 3 ]; then BAR_PLAIN=1 waybar >> "$log" 2>&1 9>&-; else waybar >> "$log" 2>&1 9>&-; fi
+    code=$? lived=$((SECONDS - began))
+    say "ended (code $code) after $lived s"
+
+    kill -0 "$desktop" 2>/dev/null || exit 0                                    # logged out: nothing left to do
+
+    # A bus that has just been killed comes back when something calls it. Without it the bar would leave again at once.
+    for _ in 1 2 3 4 5; do now_bus=$(bus); [ -n "$now_bus" ] && break; sleep 1; done
+    if [ -e "$run/bar-restart" ]; then rm -f "$run/bar-restart"; young=0
+    elif [ -n "$now_bus" ] && [ "$now_bus" != "$known_bus" ]; then
+        say "the message bus was replaced: bringing back the programs that left with it"
+        known_bus=$now_bus young=0
+        session-helpers 9>&- >> "$log" 2>&1
+    elif [ "$lived" -ge 120 ]; then young=0
+    else young=$((young + 1)); fi
+
+    [ "$young" = 3 ] && say "died young 3 times: starting it without its native parts"
+    # Never spin on a broken config: wait longer each time, up to 30 s, but come back at once for "waybar-start restart".
+    wait=1; [ "$young" -gt 3 ] && wait=$((young < 13 ? (young - 2) * 6 : 60))
+    while [ "$wait" -gt 0 ] && [ ! -e "$run/bar-restart" ]; do sleep 0.5; wait=$((wait - 1)); done
+    [ -e "$run/bar-restart" ] && { rm -f "$run/bar-restart"; young=0; }
+done

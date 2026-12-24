@@ -1,13 +1,16 @@
 #!/usr/bin/env bash
-# Bar module: NVIDIA GPU load in % (plain) and temperature, coloured by how hot it is (blue cool, green, yellow, red hot).
-# The GPU icon is its own module (custom/gpuicon). Prints waybar JSON; prints nothing if the GPU cannot be read.
-command -v nvidia-smi >/dev/null || exit 0
-IFS=', ' read -r util temp used total power < <(nvidia-smi --query-gpu=utilization.gpu,temperature.gpu,memory.used,memory.total,power.draw --format=csv,noheader,nounits 2>/dev/null) || exit 0
-[ -n "${util:-}" ] || exit 0
-temp=$(printf "%.0f" "$temp")
-tcol() { local t=$1
-    if   [ "$t" -le 35 ]; then echo '#5b9dff'; elif [ "$t" -le 45 ]; then echo '#4dc9e6'; elif [ "$t" -le 55 ]; then echo '#7bd88f'
-    elif [ "$t" -le 65 ]; then echo '#c8e06a'; elif [ "$t" -le 72 ]; then echo '#ffd84d'; elif [ "$t" -le 80 ]; then echo '#ff9f43'
-    elif [ "$t" -le 88 ]; then echo '#ff5c4d'; else echo '#ff2a2a'; fi; }
-text="${util}% <span color='$(tcol "$temp")'>${temp}°C</span>"
-printf '{"text": "%s", "tooltip": "NVIDIA GPU\\nLoad: %s %%\\nTemperature: %s °C\\nMemory: %s / %s MiB\\nPower: %s W"}\n' "$text" "$util" "$temp" "$used" "$total" "$power"
+# Bar module: NVIDIA GPU load in % and temperature, coloured by how hot it is; memory and power in the tooltip.
+# One nvidia-smi keeps running and reports every 5 s: starting it anew each time costs far more. Prints nothing without a GPU.
+# The driver gives temperatures with decimals and error messages in place of numbers: only whole, sensible numbers are shown.
+. "${0%/*}/heat"
+wide=$'\u2007'                                          # a space exactly as wide as a digit, so nothing beside it moves
+command -v nvidia-smi > /dev/null || exit 0
+while IFS=',' read -r util temp used total power; do
+    util=${util//[ %]/} temp=${temp// /} temp=${temp%%.*} used=${used// /} total=${total// /} power=${power// /}
+    [[ $util =~ ^[0-9]{1,3}$ && $temp =~ ^[0-9]{1,3}$ ]] || continue
+    (( util > 100 )) && util=100
+    [[ $used =~ ^[0-9]+$ ]] || used="?"; [[ $total =~ ^[0-9]+$ ]] || total="?"; [[ $power =~ ^[0-9.]+$ ]] || power="?"
+    heat "$temp"; printf -v shown '%d%%' "$util"
+    printf '{"text": "%s <span color=\\"%s\\">%d°</span>%s", "tooltip": "NVIDIA GPU\\nLoad: %d %%\\nTemperature: %d °C\\nMemory: %s of %s MiB\\nPower: %s W"}\n' \
+        "$shown" "$heat" "$temp" "${wide:0:$(( util < 10 ))}" "$util" "$temp" "$used" "$total" "${power%%.*}" || exit 0
+done < <(exec nvidia-smi --query-gpu=utilization.gpu,temperature.gpu,memory.used,memory.total,power.draw --format=csv,noheader,nounits -l 5 2>/dev/null)

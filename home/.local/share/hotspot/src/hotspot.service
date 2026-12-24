@@ -1,0 +1,18 @@
+# The hotspot, switched from the Wi-Fi panel on the bar. Never starts by itself.
+[Unit]
+Description=Hotspot beside the Wi-Fi connection
+After=NetworkManager.service
+
+[Service]
+Type=exec
+ExecStart=/usr/local/lib/hotspot/hotspot serve
+# Runs however the service ends, so nothing of it is left behind.
+ExecStopPost=/usr/local/lib/hotspot/hotspot clear
+RuntimeDirectory=hotspot
+RuntimeDirectoryPreserve=yes
+TimeoutStopSec=10
+ProtectSystem=strict
+ReadWritePaths=/run
+ProtectHome=read-only
+PrivateTmp=yes
+NoNewPrivileges=yes

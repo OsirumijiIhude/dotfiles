@@ -1,0 +1,10 @@
+#!/bin/sh
+# Build the bar's native parts into ~/.local/lib/waybar: the song (island.c) and the graphs, workspaces and panel signals (bar.c).
+# waybar-start runs this when a source is newer than its result. Without a compiler nothing breaks: the bar then leaves them out.
+set -e
+here=$(dirname "$(readlink -f "$0")"); out="$HOME/.local/lib/waybar"; mkdir -p "$out"
+for n in island bar; do
+    # shellcheck disable=SC2046
+    cc -O2 -Wall -Wextra -fPIC -shared ${ISLAND_CFLAGS:-} "$here/$n.c" -o "$out/$n.so.new" $(pkg-config --cflags --libs gtk+-3.0 json-glib-1.0 gio-unix-2.0) -lm
+    mv "$out/$n.so.new" "$out/$n.so"      # swapped in one step: a running bar keeps the old one until it restarts
+done
