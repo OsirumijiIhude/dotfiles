@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Colours from the wallpaper.   colors [IMAGE]      (default: the wallpaper on screen)
 
-Picks an accent from the picture, for a light or a dark desktop (scripts/theme), and writes it where the desktop reads its colours:
+Dark: picks an accent from the picture. Light (scripts/theme): a fixed palette. Writes it where the desktop reads its colours:
   ~/.config/hypr/colors.lua       window borders and group bar   (conf/look.lua)
   ~/.config/waybar/colors.css     the bar (reloads by itself)
   ~/.config/rofi/colors.rasi      launcher and menus
@@ -16,6 +16,24 @@ HOME = os.path.expanduser("~")
 if os.path.exists(HOME + "/.config/wallpaper/fixed-colors"):
     sys.exit(0)
 image = os.path.realpath(sys.argv[1] if len(sys.argv) > 1 else HOME + "/.local/state/wallpaper/current")
+# The light look does not follow the wallpaper: it is one of these palettes, as their designers made them; where one is too
+# weak for small text, "readable" makes it a step stronger. Choose with "theme palette NAME".
+#             paper  raised  text   quiet  accent second border inner  good   warn   bad    busy   loved
+PALETTES = {
+    "nord":  "3b4252 4c566a eceff4 aeb8ca 88c0d0 8fbcbb 616e88 4c566a a3be8c ebcb8b e58f97 e0a081 e58f97",      # Nord, by Arctic Ice Studio
+    "rose":  "f2e9e1 dfdad9 575279 797593 907aa9 b4637a cecacd dfdad9 286983 a8670e b4637a b5651d b4637a",      # Rose Pine Dawn
+    "tokyo": "d0d5e3 c4c8da 343b58 6172b0 2e7de9 7847bd a8aecb c4c8da 4a6a2a 8c5a1e d1184b b15c00 d1184b",      # Tokyo Night Day
+    "latte": "dce0e8 ccd0da 4c4f69 6c6f85 1e66f5 8839ef acb0be ccd0da 2f7d22 a8640a d20f39 c2500a d20f39",      # Catppuccin Latte
+}
+#             paper  text   0      1      2      3      4      5      6      7      8      9      10     11     12     13     14     15
+TERMINAL = {
+    "nord":  "2e3440 d8dee9 3b4252 bf616a a3be8c ebcb8b 81a1c1 b48ead 88c0d0 e5e9f0 7b88a1 d06f79 b1d196 f0d399 8cafd2 c895bf 93ccdc eceff4",
+    "rose":  "faf4ed 575279 f2e9e1 b4637a 286983 c07d1d 56949f 907aa9 d7827e 575279 9893a5 b4637a 286983 c07d1d 56949f 907aa9 d7827e 575279",
+    "tokyo": "e1e2e7 3760bf b4b5b9 f52a65 587539 8c6c3e 2e7de9 9854f1 007197 6172b0 8990b3 f52a65 587539 8c6c3e 2e7de9 9854f1 007197 3760bf",
+    "latte": "eff1f5 4c4f69 5c5f77 d20f39 40a02b df8e1d 1e66f5 ea76cb 179299 acb0be 6c6f85 d20f39 40a02b df8e1d 1e66f5 ea76cb 179299 bcc0cc",
+}
+HEAT = {"nord": "81a1c1 88c0d0 8fbcbb a3be8c ebcb8b e0a081 e58f97 ff8f9b", "rose": "56949f 286983 286983 5e7f5a a8670e b5651d b4637a a8324f",
+        "tokyo": "2e7de9 007197 118c74 587539 8c5a1e b15c00 e0245c c4003c", "latte": "1e66f5 0b7f9e 179299 40a02b a8640a c2500a d20f39 b00020"}
 have_image = os.path.isfile(image)      # no picture (a new machine): the default colours are written, so the bar and launcher still start
 
 out = "" if not have_image else subprocess.run(["magick", image + "[0]", "-resize", "128x128", "-colors", "12", "-depth", "8", "-format", "%c", "histogram:info:-"],
@@ -30,6 +48,17 @@ total = sum(p[0] for p in palette)
 
 def hexof(r, g, b): return "%02x%02x%02x" % tuple(max(0, min(255, round(c * 255))) for c in (r, g, b))
 def mix(a, b, t): return tuple(a[i] * (1 - t) + b[i] * t for i in range(3))
+def rgb(c): return tuple(int(c[k:k + 2], 16) / 255 for k in (0, 2, 4))
+def contrast(a, b):
+    a, b = sorted((sum(w * (x / 12.92 if x <= 0.04045 else ((x + 0.055) / 1.055) ** 2.4) for w, x in zip((0.2126, 0.7152, 0.0722), c)) for c in (a, b)), reverse=True)
+    return (a + 0.05) / (b + 0.05)
+def readable(c, paper, least):          # the same hue, only as much darker (on dark paper: lighter) as small text needs
+    h, l, s = colorsys.rgb_to_hls(*c)
+    step = 0.01 if sum(paper) < 1.5 else -0.01
+    while contrast(c, paper) < least and 0 < l + step < 1:
+        l += step
+        c = colorsys.hls_to_rgb(h, l, s)
+    return c
 
 # accent: the most colourful colour that is neither too dark nor too rare
 def score(p):
@@ -55,24 +84,22 @@ try:
     light = open(HOME + "/.local/state/theme").read().strip() == "light"
 except OSError:
     light = False
-if light:
-    def seen(c):                                                     # how light a colour looks, for the contrast between two
-        r, g, b = (x / 12.92 if x <= 0.04045 else ((x + 0.055) / 1.055) ** 2.4 for x in c)
-        return 0.2126 * r + 0.7152 * g + 0.0722 * b
-    def readable(hue, sat, on, least):
-        v = 0.75
-        while v > 0.1 and (seen(on) + 0.05) / (seen(colorsys.hsv_to_rgb(hue, sat, v)) + 0.05) < least:
-            v -= 0.01
-        return colorsys.hsv_to_rgb(hue, sat, v)
-    tint = dh if ds > 0.05 else h
-    bg, bg_alt = colorsys.hsv_to_rgb(tint, 0.055, 0.83), colorsys.hsv_to_rgb(tint, 0.075, 0.74)      # paper in the shade, not white
-    strength = min(max(s * 1.4, 0.35), 0.80) if s > 0.12 else 0.12
-    accent, accent2 = readable(h, strength, bg, 4.8), readable((h + 0.06) % 1, strength * 0.8, bg, 5.5)
-    inactive, inactive2 = colorsys.hsv_to_rgb(h, 0.14, 0.62), colorsys.hsv_to_rgb(h, 0.10, 0.70)
-    fg = colorsys.hsv_to_rgb(tint, 0.30, 0.10)
 # signals: fine, look, problem, a mode is on, liked
-signals = dict(good="1f6424", warn="6f4a00", bad="a81c1c", busy="874200", loved="b51d3c") if light else dict(good="a6e3a1", warn="ffcc66", bad="ff6b6b", busy="ffb454", loved="ff6b81")
+signals = dict(good="a6e3a1", warn="ffcc66", bad="ff6b6b", busy="ffb454", loved="ff6b81")
+heat = "5b9dff 4dc9e6 7bd88f c8e06a ffd84d ff9f43 ff5c4d ff2a2a".split()                # cold to hot, see waybar/scripts/heat
 muted = mix(fg, bg, 0.35)
+if light:
+    try:
+        palette_name = open(HOME + "/.config/theme-palette").read().strip()
+    except OSError:
+        palette_name = ""
+    if palette_name not in PALETTES:
+        palette_name = "nord"
+    bg, bg_alt, fg, muted, accent, accent2, inactive, inactive2, *rest = map(rgb, PALETTES[palette_name].split())
+    signals = {k: hexof(*readable(c, bg, 4.5)) for k, c in zip(("good", "warn", "bad", "busy", "loved"), rest)}
+    heat = [hexof(*readable(rgb(c), bg, 4.5)) for c in HEAT[palette_name].split()]
+    muted = readable(muted, bg, 3.6)
+    accent, accent2 = readable(accent, bg, 4.6), readable(accent2, bg, 4.6)            # the paper is also the text on buttons
 C = {k: hexof(*v) for k, v in dict(accent=accent, accent2=accent2, inactive=inactive, inactive2=inactive2, bg=bg, bg_alt=bg_alt, fg=fg, muted=muted).items()}
 
 def write(path, text):
@@ -92,6 +119,12 @@ write(HOME + "/.config/kitty/colors-wallpaper.conf", "# Written by ~/.config/hyp
       "active_border_color #%(accent)s\ninactive_border_color #%(inactive2)s\nactive_tab_background #%(accent)s\nactive_tab_foreground #%(bg)s\n"
       "inactive_tab_background #%(bg_alt)s\ninactive_tab_foreground #%(muted)s\nurl_color #%(accent2)s\n" % C)
 
+write(HOME + "/.local/state/heat-colors", " ".join("#" + c for c in heat) + "\n")
+if light:
+    paper, words, *ansi = TERMINAL[palette_name].split()
+    ansi = [hexof(*readable(rgb(c), rgb(paper), 4.2)) if n % 8 in range(1, 7) else c for n, c in enumerate(ansi)]
+    write(HOME + "/.config/kitty/light.conf", f"# {palette_name}: the light look of the terminal. Written by ~/.config/hypr/scripts/colors, included by mode.conf\n"
+          f"foreground #{words}\nbackground #{paper}\ncursor_text_color #{paper}\nbackground_opacity 0.94\ndim_opacity 0.65\n" + "".join(f"color{n} #{c}\n" for n, c in enumerate(ansi)))
 write(HOME + "/.config/dunst/dunstrc.d/90-colors.conf", "# Written by ~/.config/hypr/scripts/colors\n" + "".join(
       '[%s]\n    background = "#%s"\n    foreground = "#%s"\n    frame_color = "%s"\n    highlight = "#%s"\n' % (name, C["bg"], C["fg"], frame, C["accent"])
       for name, frame in (("urgency_low", "#%sff" % C["bg_alt"]), ("urgency_normal", "#%sff" % C["bg_alt"]), ("urgency_critical", "#ff7b72"))))

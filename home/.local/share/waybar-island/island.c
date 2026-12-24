@@ -4,7 +4,9 @@
 // of the lyrics being sung and comes back in the instrumental parts. Lines too long for the island pan across it in the time
 // they are sung. The controls appear only under the pointer. When nothing plays the island shrinks into its cover and leaves.
 //
-// The island always has the same size, so nothing on the bar moves with the song. It is drawn only when something changes:
+// Its length balances the bar: with the things to its right it is as long as everything on the left side. A song with a longer
+// title or longer lyrics gets a little more, once for the whole song, so nothing moves from line to line. Without a song it
+// leaves its room to the name of the window in the middle. It is drawn only when something changes:
 // once every second or so for the ring, and on every frame only for the third of a second that something glides.
 //
 //   click the cover    play / pause              click the text    go to the player's window
@@ -32,7 +34,10 @@ const size_t wbcffi_version = 2;
 
 // ---------- Measures ----------
 
-#define WIDTH 372              // of the island, always: also while nothing plays, so nothing beside it moves (it is as wide as the left side of the bar needs to match)
+#define WIDTH 372              // of the island until the bar has been measured (see balance)
+#define LONGER 90              // it may get this much longer than balance asks, for a long title or long lyrics
+#define TITLE_BUSY 26          // letters of the window's name while a song is on the bar
+#define TITLE_FREE 84          // and while there is none
 #define PILL 32                // its height, like the other pills
 #define COVER 22               // width and height of the cover
 #define COVER_FILE 256         // width and height of the picture the feed writes
@@ -64,7 +69,7 @@ static struct {
     GdkRGBA accent;
     GdkPixbuf *cover;
     Line *lines;
-    int count;
+    int count, version;                          // version: goes up when the title or the lyrics change
 } song;
 
 typedef struct {
@@ -84,6 +89,9 @@ typedef struct {
     int over;
     Text now, before;
     double scroll;
+    double width;                                // as it is drawn; glides to target
+    int target, asked, need, measured;           // asked: the room it has on the bar; need: for all its text, of song version "measured"
+    GtkWidget *left, *right, *middle, *name;     // of the bar: its two sides, the pill between them, the window's name in that pill
 } View;
 
 static double clock_now(void) { return g_get_monotonic_time() / 1e6; }
@@ -148,6 +156,8 @@ static void song_from(JsonObject *o) {
     gboolean other = set_string(&song.title, text_of(o, "title"));
     other |= set_string(&song.artist, text_of(o, "artist"));
     if (other || !was_on) song.since = clock_now();
+    int lines_before = song.count;
+    if (other) song.version++;
     set_string(&song.album, text_of(o, "album"));
     JsonNode *liked = json_object_get_member(o, "liked");
     song.liked = liked && JSON_NODE_HOLDS_VALUE(liked) && json_node_get_boolean(liked);
@@ -175,6 +185,7 @@ static void song_from(JsonObject *o) {
         song.lines[song.count].at = json_array_get_double_element(pair, 0);
         song.lines[song.count++].text = g_strdup(words ? words : "");
     }
+    if (song.count != lines_before) song.version++;
 }
 
 static void refresh_all(void) { for (GList *l = song.views; l; l = l->next) view_refresh(l->data); }
@@ -375,8 +386,8 @@ static void heart(cairo_t *cr, double x, double y, double size) {
     cairo_close_path(cr);
     cairo_fill(cr);
 }
-static double text_room(double hover) {                    // what the heart or the controls leave for the text
-    return WIDTH - TEXT_LEFT - TEXT_RIGHT - (song.liked ? HEART * (1 - smooth(hover)) : 0) - (CONTROLS - TEXT_RIGHT + 8) * smooth(hover);
+static double text_room(View *v, double hover) {           // what the heart or the controls leave for the text
+    return v->width - TEXT_LEFT - TEXT_RIGHT - (song.liked ? HEART * (1 - smooth(hover)) : 0) - (CONTROLS - TEXT_RIGHT + 8) * smooth(hover);
 }
 static double control_x(int which, double right) { return right - 14 - (ON_NEXT - which) * 25; }
 
@@ -385,7 +396,7 @@ static double control_x(int which, double right) { return right - 14 - (ON_NEXT 
 static gboolean draw(GtkWidget *area, cairo_t *cr, gpointer data) {
     View *v = data;
     double now = clock_now(), W = gtk_widget_get_allocated_width(area), H = gtk_widget_get_allocated_height(area), cy = H / 2;
-    double grown = ease_out(v->shown), w = PILL + (W - PILL) * grown, x = (W - w) / 2, y = cy - PILL / 2.0;
+    double grown = ease_out(v->shown), w = PILL + (v->width - PILL) * grown, x = W - w, y = cy - PILL / 2.0;
     gboolean moving = FALSE;
     if (v->shown <= 0) return FALSE;
     int corner = 9;                                // as style.css rounds the other pills
@@ -451,7 +462,7 @@ static gboolean draw(GtkWidget *area, cairo_t *cr, gpointer data) {
     }
 
     // The text
-    double left = x + TEXT_LEFT, room = text_room(v->hover) - (WIDTH - w);
+    double left = x + TEXT_LEFT, room = text_room(v, v->hover) - (v->width - w);
     double glide = ease_out((now - v->now.from) / GLIDE), strength = 0.62 + 0.38 * v->alive;
     if (glide < 1) moving = TRUE;
     if (room > 40) {
@@ -499,10 +510,74 @@ static gboolean towards(double *value, double target, double dt, double speed) {
 
 static gboolean text_moves(View *v, double now) {
     gboolean moving = now - v->now.from < GLIDE;
-    double room = text_room(v->hover);
+    double room = text_room(v, v->hover);
     text_measure(v, &v->now);
     pan(&v->now, room, now, &moving);
     return moving;
+}
+
+// ---------- The balance of the bar ----------
+
+static void look_around(GtkWidget *w, gpointer data) {
+    View *v = data;
+    GtkStyleContext *c = gtk_widget_get_style_context(w);
+    if (gtk_style_context_has_class(c, "modules-left")) v->left = w;
+    else if (gtk_style_context_has_class(c, "modules-right")) v->right = w;
+    else if (gtk_style_context_has_class(c, "modules-center")) v->middle = w;
+    if (GTK_IS_LABEL(w))                                    // the name of the window is a label in a box called "window", beside its icon
+        for (GtkWidget *up = w; up && !gtk_widget_is_toplevel(up); up = gtk_widget_get_parent(up))
+            if (!strcmp(gtk_widget_get_name(up), "window")) { v->name = w; break; }
+    if (GTK_IS_CONTAINER(w)) gtk_container_forall(GTK_CONTAINER(w), look_around, v);
+}
+static int natural(GtkWidget *w) { int least, best = 0; if (w) gtk_widget_get_preferred_width(w, &least, &best); return best; }
+
+static int by_size(const void *a, const void *b) { return *(const int *)a - *(const int *)b; }
+static int text_need(View *v) {                            // room for the title and for nine of ten lines of the lyrics; the others pan
+    if (v->measured == song.version) return v->need;
+    char *title = title_markup();
+    PangoLayout *l = gtk_widget_create_pango_layout(v->area, NULL);
+    int widest, *widths = g_new0(int, song.count + 1);
+    pango_layout_set_single_paragraph_mode(l, TRUE);
+    pango_layout_set_markup(l, title, -1);
+    pango_layout_get_pixel_size(l, &widest, NULL);
+    for (int i = 0; i < song.count; i++) {
+        char *words = g_markup_printf_escaped("<span weight=\"500\">%s</span>", song.lines[i].text);
+        pango_layout_set_markup(l, words, -1);
+        pango_layout_get_pixel_size(l, &widths[i], NULL);
+        g_free(words);
+    }
+    qsort(widths, song.count, sizeof(int), by_size);
+    if (song.count) widest = MAX(widest, widths[(song.count - 1) * 9 / 10]);
+    g_free(widths);
+    g_object_unref(l);
+    g_free(title);
+    v->measured = song.version;
+    return v->need = TEXT_LEFT + widest + 6 + HEART + TEXT_RIGHT;
+}
+
+static void ask_room(View *v) {                            // sizes change in one step, never on every frame (Waybar #4998); only the drawing glides
+    int want = song.on || v->shown > 0 ? v->target : 1;
+    if (want == v->asked) return;
+    v->asked = want;
+    gtk_widget_set_size_request(v->area, want, PILL);
+}
+
+static void balance(View *v) {
+    GtkWidget *top = gtk_widget_get_toplevel(v->area);
+    if (!gtk_widget_is_toplevel(top) || !gtk_widget_get_mapped(v->area)) return;
+    v->left = v->right = v->middle = v->name = NULL;       // Waybar may have replaced them
+    look_around(top, v);
+    if (v->name) {
+        int letters = song.on ? TITLE_BUSY : TITLE_FREE;
+        if (gtk_label_get_max_width_chars(GTK_LABEL(v->name)) != letters) gtk_label_set_max_width_chars(GTK_LABEL(v->name), letters);
+    }
+    if (!song.on || !v->left || !v->right) return;
+    int others = natural(v->right) - v->asked, even = natural(v->left) - others;
+    int most = MIN(even + LONGER, gtk_widget_get_allocated_width(top) / 2 - natural(v->middle) / 2 - others - 24);
+    int need = text_need(v), want = CLAMP(need > even + 40 ? need : even, 160, MAX(most, 160));      // for a word more, balance matters more
+    if (abs(want - v->target) >= 8) v->target = want;      // a digit more on the left is no reason to move
+    if (v->shown <= 0) v->width = v->target;
+    if (v->target > v->asked) ask_room(v);
 }
 
 static gboolean frame(GtkWidget *area, GdkFrameClock *clock, gpointer data) {
@@ -515,9 +590,11 @@ static gboolean frame(GtkWidget *area, GdkFrameClock *clock, gpointer data) {
     else moving |= v->shown > 0, v->shown = MAX(0, v->shown - dt / 0.28);
     moving |= towards(&v->hover, v->inside && song.on, dt, 16);
     moving |= towards(&v->alive, song.playing, dt, 9);
+    moving |= towards(&v->width, v->target, dt, 13);
     moving |= text_moves(v, now);
     gtk_widget_queue_draw(area);
     if (moving) return G_SOURCE_CONTINUE;
+    ask_room(v);                                   // it got shorter, or it left: give the rest back in one step
     v->tick = 0;
     return G_SOURCE_REMOVE;
 }
@@ -552,7 +629,8 @@ static void view_refresh(View *v) {
         }
     }
     if (!gtk_widget_get_visible(v->area)) return;
-    if (v->shown != (song.on ? 1 : 0) || v->alive != song.playing || v->hover != (v->inside && song.on) || text_moves(v, now)) move(v);
+    balance(v);
+    if (v->shown != (song.on ? 1 : 0) || v->alive != song.playing || v->hover != (v->inside && song.on) || v->width != v->target || text_moves(v, now)) move(v);
     else gtk_widget_queue_draw(v->area);
 }
 
@@ -613,6 +691,8 @@ void *wbcffi_init(const wbcffi_init_info *info, const wbcffi_config_entry *confi
     View *v = g_new0(View, 1);
     v->area = gtk_drawing_area_new();
     gtk_widget_set_name(v->area, "island");
+    v->width = v->target = v->asked = WIDTH;
+    v->measured = -1;
     gtk_widget_set_size_request(v->area, WIDTH, PILL);
     gtk_widget_show(v->area);
     gtk_widget_add_events(v->area, GDK_BUTTON_PRESS_MASK | GDK_POINTER_MOTION_MASK | GDK_ENTER_NOTIFY_MASK | GDK_LEAVE_NOTIFY_MASK | GDK_SCROLL_MASK | GDK_SMOOTH_SCROLL_MASK);

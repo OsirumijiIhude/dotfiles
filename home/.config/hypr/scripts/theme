@@ -5,16 +5,18 @@
 #   theme auto | light | dark     auto switches by the clock, the other two stay
 #   theme toggle                  the other one, and stay there
 #   theme times 08:00 18:00       when light and dark begin
-#   theme status                  for example: auto light 08:00 18:00
+#   theme palette nord            the colours of the light look: nord, rose, tokyo or latte
+#   theme status                  for example: auto light 08:00 18:00 nord
 #   theme apply                   put the wanted look on again
 #   theme watch                   switches when the time comes (session-helpers starts it)
 set -u
-STATE=~/.local/state; MODE=$STATE/theme-mode; NOW=$STATE/theme; TIMES=~/.config/theme-times; HERE=$(dirname "$(readlink -f "$0")")
+STATE=~/.local/state; MODE=$STATE/theme-mode; NOW=$STATE/theme; TIMES=~/.config/theme-times; PALETTE=~/.config/theme-palette; HERE=$(dirname "$(readlink -f "$0")")
 mkdir -p "$STATE"
 keep() { printf '%s\n' "$2" > "$1.new" && mv -f "$1.new" "$1"; }
 mode() { local m; m=$(cat "$MODE" 2> /dev/null); case $m in light|dark) echo "$m" ;; *) echo auto ;; esac; }
 times() { local l d; { read -r l d < "$TIMES"; } 2> /dev/null; clock "${l:-}" && clock "${d:-}" && [ "$l" != "$d" ] && echo "$l $d" || echo "08:00 18:00"; }
 clock() { [[ $1 =~ ^([01][0-9]|2[0-3]):[0-5][0-9]$ ]]; }
+palette() { local p; p=$(cat "$PALETTE" 2> /dev/null); case $p in rose|tokyo|latte) echo "$p" ;; *) echo nord ;; esac; }
 wanted() {
     local m l d t; m=$(mode); [ "$m" != auto ] && { echo "$m"; return; }
     read -r l d < <(times); t=$(date +%H:%M)
@@ -30,13 +32,13 @@ apply() {
     if [ "$look" = light ]; then scheme=prefer-light gtk=Catppuccin-Latte kde=SoftLight; else scheme=prefer-dark gtk=Wallbash-Gtk kde=BreezeDark; fi
     local themes=~/.local/share/themes
     [ -d "$themes/$gtk" ] || { [ "$look" = light ] && gtk=Adwaita || gtk=Adwaita-dark; }
-    [ "$kde" != SoftLight ] || [ -f ~/.local/share/color-schemes/SoftLight.colors ] || kde=BreezeLight
     # GTK programs, browsers and editors
     if has gsettings; then gsettings set org.gnome.desktop.interface gtk-theme "$gtk"; gsettings set org.gnome.desktop.interface color-scheme "$scheme"; fi
     [ -f ~/.config/gtk-3.0/settings.ini ] && sed -i "s/^gtk-theme-name=.*/gtk-theme-name=$gtk/" ~/.config/gtk-3.0/settings.ini
     [ -L ~/.config/gtk-4.0 ] && [ -d "$themes/$gtk/gtk-4.0" ] && ln -sfn "$themes/$gtk/gtk-4.0" ~/.config/gtk-4.0
     # KDE and Qt programs
     if has plasma-apply-colorscheme; then
+        [ "$kde" != SoftLight ] || [ -f ~/.local/share/color-schemes/SoftLight.colors ] || kde=BreezeLight
         QT_QPA_PLATFORM=offscreen timeout 15 plasma-apply-colorscheme "$kde" > /dev/null 2>&1
         kwriteconfig6 --file dolphinrc --group UiSettings --key ColorScheme --delete
         kwriteconfig6 --file kdeglobals --group UiSettings --key ColorScheme --delete      # a pinned scheme would keep open programs from following
@@ -59,11 +61,13 @@ auto|light|dark) keep "$MODE" "$1"; [ "$(wanted)" = "$(cat "$NOW" 2> /dev/null)"
 toggle) [ "$(wanted)" = light ] && keep "$MODE" dark || keep "$MODE" light; apply ;;
 times) clock "${2:-}" && clock "${3:-}" && [ "$2" != "$3" ] || { echo "two different times, like: theme times 08:00 18:00" >&2; exit 1; }
     keep "$TIMES" "$2 $3"; [ "$(wanted)" = "$(cat "$NOW" 2> /dev/null)" ] || apply ;;
-status) echo "$(mode) $(wanted) $(times)" ;;
+palette) case ${2:-} in nord|rose|tokyo|latte) ;; *) echo "nord, rose, tokyo or latte" >&2; exit 1 ;; esac
+    keep "$PALETTE" "$2"; [ "$(wanted)" = dark ] || apply ;;
+status) echo "$(mode) $(wanted) $(times) $(palette)" ;;
 apply) apply ;;
 watch) while [ -S "$XDG_RUNTIME_DIR/hypr/${HYPRLAND_INSTANCE_SIGNATURE:-}/.socket.sock" ]; do
         [ "$(wanted)" = "$(cat "$NOW" 2> /dev/null)" ] || (apply)
         sleep 20
     done ;;
-*) sed -n '2,11s/^# \{0,1\}//p' "$0" ;;
+*) sed -n '2,12s/^# \{0,1\}//p' "$0" ;;
 esac

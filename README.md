@@ -27,8 +27,8 @@ and panels under it, `bar-panels`. `session-helpers` keeps the background progra
 - **Wi-Fi panel** (click): networks, hotspot, Bluetooth, safe mode, game modes, ping, data used.
 - **Sound panel** (hover): volume, microphone, output and the alert sounds: silent, soft (KDE's Ocean) or Minecraft. The last
   set is made from the game installed on the machine; its sounds are not in this repo.
-- **Screen panel** (hover): brightness, and light or dark for the whole desktop, by the clock or fixed (`hypr/scripts/theme`).
-- **Bell** (click): the latest notifications. A click goes to the program. **Battery** (hover): power modes.
+- **Screen panel** (hover): brightness, and light or dark for the whole desktop, by the clock or fixed (`hypr/scripts/theme`). The light look has four palettes: Nord, Rosé Pine Dawn, Tokyo Night Day and Catppuccin Latte.
+- **Bell** (click): the latest notifications. Every notification leaves by itself, and those of web pages go only here. A click goes to the program. **Battery** (hover): power modes.
 - The Claude and OpenAI percentages need a script called `ai-usage`, which is not in this repo.
 - The icons are [Lucide](https://lucide.dev) in a small font, built by `.local/share/bar-icons/build.py`.
 

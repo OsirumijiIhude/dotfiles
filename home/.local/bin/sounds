@@ -41,10 +41,11 @@ notify)                                                # what dunst tells about 
     app=${DUNST_APP_NAME:-} from=${DUNST_DESKTOP_ENTRY:-}
     case "$app/$from" in
         battery/*) play battery-low ;;
+        "Google Chrome"/*|Chromium/*|Brave*/*|*Firefox/*|"Microsoft Edge"/*|Vivaldi/*) ;;      # web pages stay silent, see dunstrc
         "KDE Connect"/*|*/*kdeconnect*) shopt -s nocasematch
             if [[ "${DUNST_SUMMARY:-} ${DUNST_BODY:-}" =~ call ]]; then play phone-incoming-call; else play message-new-instant; fi ;;
         */[Ss]lack*|*/*[Dd]iscord*|*/*[Tt]elegram*|*/[Ss]potify*) ;;      # these play their own
-        */?*|*[Cc]hrom*/*) if [ "${DUNST_URGENCY:-}" = CRITICAL ]; then play dialog-warning; else play message-new-instant; fi ;;
+        */?*) if [ "${DUNST_URGENCY:-}" = CRITICAL ]; then play dialog-warning; else play message-new-instant; fi ;;
     esac ;;
 watch)
     ac=/sys/class/power_supply/AC/online; read -r was < $ac 2>/dev/null

@@ -56,6 +56,7 @@ POWER = (("auto", "Auto", "Balanced. Saves power by itself below 25%"), ("saver"
          ("balanced", "Balanced", "The normal speed, also when the battery runs low"), ("performance", "Fast", "Full speed. Uses the battery quickly and runs warm"))
 POWER_MODE = HOME / ".local/state/power-mode"
 THEME = str(HOME / ".config/hypr/scripts/theme")
+PALETTES = (("nord", "Nord"), ("rose", "Rosé"), ("tokyo", "Tokyo"), ("latte", "Latte"))
 LOOKS = (("auto", "Auto"), ("light", "Light"), ("dark", "Dark"))
 SOUNDS = (("silent", "Silent"), ("ocean", "Soft"), ("minecraft", "Minecraft"))
 LANGUAGES = {"en": "English", "es": "Spanish", "fr": "French", "pt": "Portuguese", "de": "German", "it": "Italian", "ja": "Japanese", "ko": "Korean", "sn": "Shona", "nd": "Ndebele",
@@ -356,7 +357,11 @@ class Screen(Panel):
         self.when = {"light": text("", "value", x=0.5), "dark": text("", "value", x=0.5)}
         self.hours = box(*(box(text(words, "small", grow=True), step(which, -30), self.when[which], step(which, 30), gap=2) for which, words in (("light", "Light from"), ("dark", "Dark from"))), down=True)
         self.hours.show_all(); self.hours.set_no_show_all(True)
-        self.body.add(box(text("Light or dark", "small"), strip, self.hours, down=True, gap=4))
+        colours = box(cls="strip"); colours.set_homogeneous(True); self.palettes = {}
+        for key, name in PALETTES:
+            self.palettes[key] = button(text(name, x=0.5), lambda k=key: self.theme("palette", k), "mode"); colours.add(self.palettes[key])
+        self.colours = box(text("Colours of the light look", "small"), colours, down=True, gap=4); self.colours.show_all(); self.colours.set_no_show_all(True)
+        self.body.add(box(text("Light or dark", "small"), strip, self.hours, self.colours, down=True, gap=4))
         def blur(title, note, how):
             def go():
                 panels.close(); run("privacy-blur", how)
@@ -377,7 +382,10 @@ class Screen(Panel):
 
     def refresh(self):
         words = ask(THEME, "status").split()
-        if len(words) == 4:
+        if len(words) == 5:
+            self.colours.set_visible(words[1] == "light")
+            for key, b in self.palettes.items():
+                mark(b, "on", key == words[4])
             self.times = {"light": words[2], "dark": words[3]}
             for key, b in self.looks.items():
                 mark(b, "on", key == words[0])

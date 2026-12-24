@@ -73,6 +73,26 @@
     override_dbus_timeout = 4
 
 # What the keys and the bar say about themselves is not news: it does not stay in the list.
+# Nothing stays for ever: a program may ask for that (web pages do), but every notification leaves by itself and is kept in the bell's list.
+[leaves_low]
+    msg_urgency = low
+    override_dbus_timeout = 2
+[leaves_normal]
+    msg_urgency = normal
+    override_dbus_timeout = 4
+[leaves_critical]
+    msg_urgency = critical
+    override_dbus_timeout = 8
+
+# Web pages: no pop-up and no sound, only the bell's list. Advertising not even that.
+[browsers]
+    appname = "^(Google Chrome|Chromium|Brave|Brave Browser|Firefox|Mozilla Firefox|Microsoft Edge|Vivaldi)$"
+    skip_display = yes
+[advertising]
+    body = ".*ethiopianairlines[.]com.*"
+    skip_display = yes
+    history_ignore = yes
+
 [own]
     appname = "^(volume|brightness|power|battery|Music|Wallpapers|Privacy|HyDE|menu|ocr|Flight mode)$"
     history_ignore = yes

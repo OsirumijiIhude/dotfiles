@@ -54,8 +54,8 @@ window#waybar.empty #window { margin: 0; }      /* nothing open here */
 /* ---- The connection, the session ---- */
 #custom-net.off { color: @bad; }
 #pulseaudio.muted, #pulseaudio.source-muted { color: alpha(@main-fg, 0.45); }
-#custom-claude.warning, #custom-codex.warning { color: @warn; }
-#custom-claude.critical, #custom-codex.critical { color: @bad; }
+#custom-claude.warning, #custom-codex.warning { color: @warn; font-weight: bold; }
+#custom-claude.critical, #custom-codex.critical { color: @bad; font-weight: bold; }      /* a single thin digit looks smaller than its neighbours */
 #custom-keybindhint { color: alpha(@main-fg, 0.65); }
 #privacy, #tray { margin: 0 4px; }
 #battery.charging, #battery.plugged { color: @good; }

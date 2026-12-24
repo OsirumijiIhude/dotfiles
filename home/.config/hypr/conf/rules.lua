@@ -35,6 +35,8 @@ rule("opacity-chrome",  { class = "^(google-chrome)$" },      { opacity = "1.0 o
 rule("opacity-dolphin", { class = "^org\\.kde\\.dolphin$" }, { opacity = "1.0 override 1.0 override 1.0 override" })
 
 -- Layers: blur behind the bar, menus and notifications, but not behind their fully transparent parts.
+-- Notifications roll in from the right edge and out again.
+hl.layer_rule({ name = "roll-notifications", match = { namespace = "notifications" }, animation = "slide right" })
 for _, ns in ipairs({ "rofi", "notifications", "waybar", "logout_dialog", "privacy-blur" }) do
     hl.layer_rule({ name = "blur-" .. ns, match = { namespace = ns }, blur = true, ignore_alpha = 0 })
 end

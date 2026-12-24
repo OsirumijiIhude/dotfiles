@@ -99,7 +99,6 @@
 # Terminal and shell
 .config/kitty/kitty.conf
 .config/kitty/theme.conf
-.config/kitty/light.conf
 .config/starship/starship.toml
 .config/zsh/user.zsh
 .config/zsh/.zshrc
