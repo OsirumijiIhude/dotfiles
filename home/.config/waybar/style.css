@@ -28,15 +28,14 @@ window#waybar { background: @bar-bg; color: @main-fg; }
 
 /* ---- The machine, the time ---- */
 #custom-caffeine, #custom-stopwatch { color: alpha(@main-fg, 0.65); }
-#custom-caffeine.activated { color: #a6e3a1; }
+#custom-caffeine.activated { color: @good; }
 #custom-stopwatch.running, #custom-stopwatch.set { color: @main-fg; }
-#custom-stopwatch.paused { color: #ffcc66; }
-#custom-stopwatch.done   { color: #ff6b6b; }
+#custom-stopwatch.paused { color: @warn; }
+#custom-stopwatch.done   { color: @bad; }
 
 /* ---- Where you are ---- */
-/* Always equally wide, so neither a long name nor an empty desktop moves the workspaces. #custom-balance: see config.jsonc */
+/* Always equally wide, so neither a long name nor an empty desktop moves the workspaces. */
 #pill.place { padding: 0 5px 0 4px; min-width: 264px; }
-#custom-balance { min-width: 300px; }
 #spaces label { min-width: 24px; margin: 4px 0; border-radius: 9px; color: alpha(@main-fg, 0.6); transition: background-color 0.2s ease, color 0.2s ease; }
 #spaces label.now   { background: @wb-act-bg; color: @wb-act-fg; }
 #spaces label.none  { color: alpha(@main-fg, 0.25); }
@@ -53,17 +52,17 @@ window#waybar.empty #window { margin: 0; }      /* nothing open here */
 #island-card #island-card-time  { font-size: 11px; color: alpha(@main-fg, 0.65); margin: 4px 0 8px 0; }
 
 /* ---- The connection, the session ---- */
-#custom-net.off { color: #ff6b6b; }
+#custom-net.off { color: @bad; }
 #pulseaudio.muted, #pulseaudio.source-muted { color: alpha(@main-fg, 0.45); }
-#custom-claude.warning, #custom-codex.warning { color: #ffcc66; }
-#custom-claude.critical, #custom-codex.critical { color: #ff6b6b; }
+#custom-claude.warning, #custom-codex.warning { color: @warn; }
+#custom-claude.critical, #custom-codex.critical { color: @bad; }
 #custom-keybindhint { color: alpha(@main-fg, 0.65); }
 #privacy, #tray { margin: 0 4px; }
-#battery.charging, #battery.plugged { color: #a6e3a1; }
-#battery.warning:not(.charging)  { color: #ffcc66; }
-#battery.critical:not(.charging) { color: #ff6b6b; }
-#custom-net.safe  { color: #a6e3a1; }
-#custom-net.chess, #custom-net.focus { color: #ffb454; }
+#battery.charging, #battery.plugged { color: @good; }
+#battery.warning:not(.charging)  { color: @warn; }
+#battery.critical:not(.charging) { color: @bad; }
+#custom-net.safe  { color: @good; }
+#custom-net.chess, #custom-net.focus { color: @busy; }
 
 /* ---- Under the pointer ---- */
 #clock:hover, #memory:hover, #pulseaudio:hover, #backlight:hover, #custom-bell:hover, #battery:hover, #custom-net:hover, #custom-cpuinfo:hover, #custom-gpuinfo:hover, #custom-updates:hover, #custom-keybindhint:hover, #custom-power:hover, #custom-stopwatch:hover, #custom-caffeine:hover { color: @wb-hvr-bg; }

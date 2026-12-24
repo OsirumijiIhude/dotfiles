@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Colours from the wallpaper.   colors [IMAGE]      (default: the wallpaper on screen)
 
-Picks an accent from the picture and writes it where the desktop reads its colours:
+Picks an accent from the picture, for a light or a dark desktop (scripts/theme), and writes it where the desktop reads its colours:
   ~/.config/hypr/colors.lua       window borders and group bar   (conf/look.lua)
   ~/.config/waybar/colors.css     the bar (reloads by itself)
   ~/.config/rofi/colors.rasi      launcher and menus
@@ -51,6 +51,27 @@ dh, ds, _ = colorsys.rgb_to_hsv(*dark[1:])
 bg = colorsys.hsv_to_rgb(dh if ds > 0.05 else h, min(max(ds, 0.15), 0.35), 0.09)
 bg_alt = colorsys.hsv_to_rgb(dh if ds > 0.05 else h, min(max(ds, 0.15), 0.30), 0.20)
 fg = mix((1, 1, 1), accent, 0.12)
+try:
+    light = open(HOME + "/.local/state/theme").read().strip() == "light"
+except OSError:
+    light = False
+if light:
+    def seen(c):                                                     # how light a colour looks, for the contrast between two
+        r, g, b = (x / 12.92 if x <= 0.04045 else ((x + 0.055) / 1.055) ** 2.4 for x in c)
+        return 0.2126 * r + 0.7152 * g + 0.0722 * b
+    def readable(hue, sat, on, least):
+        v = 0.75
+        while v > 0.1 and (seen(on) + 0.05) / (seen(colorsys.hsv_to_rgb(hue, sat, v)) + 0.05) < least:
+            v -= 0.01
+        return colorsys.hsv_to_rgb(hue, sat, v)
+    tint = dh if ds > 0.05 else h
+    bg, bg_alt = colorsys.hsv_to_rgb(tint, 0.025, 0.97), colorsys.hsv_to_rgb(tint, 0.05, 0.89)
+    strength = min(max(s * 1.4, 0.35), 0.80) if s > 0.12 else 0.12
+    accent, accent2 = readable(h, strength, bg, 4.8), readable((h + 0.06) % 1, strength * 0.8, bg, 5.5)
+    inactive, inactive2 = colorsys.hsv_to_rgb(h, 0.12, 0.72), colorsys.hsv_to_rgb(h, 0.08, 0.80)
+    fg = colorsys.hsv_to_rgb(tint, 0.30, 0.13)
+# signals: fine, look, problem, a mode is on, liked
+signals = dict(good="2b7a30", warn="8a5c00", bad="c62828", busy="a85500", loved="d6304f") if light else dict(good="a6e3a1", warn="ffcc66", bad="ff6b6b", busy="ffb454", loved="ff6b81")
 muted = mix(fg, bg, 0.35)
 C = {k: hexof(*v) for k, v in dict(accent=accent, accent2=accent2, inactive=inactive, inactive2=inactive2, bg=bg, bg_alt=bg_alt, fg=fg, muted=muted).items()}
 
@@ -64,7 +85,8 @@ src = "-- Written by ~/.config/hypr/scripts/colors from " + os.path.basename(ima
 write(HOME + "/.config/hypr/colors.lua", src + "return {\n" + "".join('    %s = "%s",\n' % kv for kv in C.items()) + "}\n")
 write(HOME + "/.config/waybar/colors.css", "/* Written by ~/.config/hypr/scripts/colors from %s */\n" % os.path.basename(image) +
       "@define-color bar-bg rgba(0, 0, 0, 0.1);\n@define-color main-bg #%(bg)s;\n@define-color main-fg #%(fg)s;\n"
-      "@define-color wb-act-bg #%(accent)s;\n@define-color wb-act-fg #%(bg)s;\n@define-color wb-hvr-bg #%(accent2)s;\n@define-color wb-hvr-fg #%(bg)s;\n" % C)
+      "@define-color wb-act-bg #%(accent)s;\n@define-color wb-act-fg #%(bg)s;\n@define-color wb-hvr-bg #%(accent2)s;\n@define-color wb-hvr-fg #%(bg)s;\n" % C +
+      "".join("@define-color %s #%s;\n" % kv for kv in signals.items()))
 write(HOME + "/.config/rofi/colors.rasi", "/* Written by ~/.config/hypr/scripts/colors */\n* {\n    bg: #%(bg)se6;\n    bg-alt: #%(bg_alt)scc;\n    fg: #%(fg)s;\n    muted: #%(muted)s;\n    accent: #%(accent)s;\n}\n" % C)
 write(HOME + "/.config/kitty/colors-wallpaper.conf", "# Written by ~/.config/hypr/scripts/colors\ncursor #%(accent)s\nselection_background #%(accent)s\nselection_foreground #%(bg)s\n"
       "active_border_color #%(accent)s\ninactive_border_color #%(inactive2)s\nactive_tab_background #%(accent)s\nactive_tab_foreground #%(bg)s\n"

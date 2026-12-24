@@ -62,7 +62,7 @@ build)
 import json, pathlib, re, shutil, subprocess, sys
 SOUNDS = {"device-added": "random/chestopen", "device-removed": "random/chestclosed", "power-plug": "block/beacon/activate", "power-unplug": "block/beacon/deactivate",
           "message-new-instant": "random/orb", "message": "random/orb", "message-new-email": "random/orb", "bell": "note/bell", "dialog-information": "random/pop",
-          "dialog-warning": "note/bass", "dialog-error": "random/classic_hurt", "battery-low": "mob/villager/no1", "battery-caution": "mob/villager/no1",
+          "dialog-warning": "note/bass", "dialog-error": "random/classic_hurt", "battery-low": "mob/zombie/say1", "battery-caution": "mob/zombie/say1",
           "phone-incoming-call": "item/goat_horn/call1", "complete": "random/levelup", "alarm-clock-elapsed": "random/levelup", "outcome-success": "mob/villager/yes1",
           "outcome-failure": "mob/villager/no1", "audio-volume-change": "random/click", "trash-empty": "random/burp"}
 assets, out = pathlib.Path.home() / ".minecraft/assets", pathlib.Path(sys.argv[1])

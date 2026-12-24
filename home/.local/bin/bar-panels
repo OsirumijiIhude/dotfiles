@@ -55,6 +55,8 @@ I = {"wifi": "󰤨", "wifi2": "󰤥", "wifi1": "󰤟", "ethernet": "󰈀", "blue
 POWER = (("auto", "Auto", "Balanced. Saves power by itself below 25%"), ("saver", "Saver", "Longest on battery: slower, and no blur or animations"),
          ("balanced", "Balanced", "The normal speed, also when the battery runs low"), ("performance", "Fast", "Full speed. Uses the battery quickly and runs warm"))
 POWER_MODE = HOME / ".local/state/power-mode"
+THEME = str(HOME / ".config/hypr/scripts/theme")
+LOOKS = (("auto", "Auto"), ("light", "Light"), ("dark", "Dark"))
 SOUNDS = (("silent", "Silent"), ("ocean", "Soft"), ("minecraft", "Minecraft"))
 LANGUAGES = {"en": "English", "es": "Spanish", "fr": "French", "pt": "Portuguese", "de": "German", "it": "Italian", "ja": "Japanese", "ko": "Korean", "sn": "Shona", "nd": "Ndebele",
              "zu": "Zulu", "xh": "Xhosa", "sw": "Swahili", "yo": "Yoruba", "ig": "Igbo", "af": "Afrikaans", "ar": "Arabic", "hi": "Hindi", "ru": "Russian", "nl": "Dutch", "sv": "Swedish", "la": "Latin"}
@@ -346,6 +348,15 @@ class Screen(Panel):
         self.value = text("", "value", x=1.0)
         self.slide = Slider(1, lambda v: (self.value.set_text(f"{v}%"), run("brightnessctl", "-q", "set", f"{v}%")))
         self.body.add(box(text("Brightness", "small"), box(text(I["sun"], "icon"), self.slide, self.value, gap=8), down=True, gap=2))
+        strip = box(cls="strip"); strip.set_homogeneous(True); self.looks = {}
+        for key, name in LOOKS:
+            self.looks[key] = button(text(name, x=0.5), lambda k=key: self.theme(k), "mode"); strip.add(self.looks[key])
+        def step(which, by):
+            return button("−" if by < 0 else "+", lambda: self.move(which, by), "round")
+        self.when = {"light": text("", "value", x=0.5), "dark": text("", "value", x=0.5)}
+        self.hours = box(*(box(text(words, "small", grow=True), step(which, -30), self.when[which], step(which, 30), gap=2) for which, words in (("light", "Light from"), ("dark", "Dark from"))), down=True)
+        self.hours.show_all(); self.hours.set_no_show_all(True)
+        self.body.add(box(text("Light or dark", "small"), strip, self.hours, down=True, gap=4))
         def blur(title, note, how):
             def go():
                 panels.close(); run("privacy-blur", how)
@@ -354,7 +365,25 @@ class Screen(Panel):
                           blur("Blur every screen", "Also mutes sound and microphones, pauses music and turns the cameras off", "all"),
                           text("Your fingerprint clears either one", "small"), down=True, gap=4))
 
+    def theme(self, *words):
+        run(THEME, *words, then=lambda *_: self.refresh())
+
+    def move(self, which, by):
+        """The time that light or dark begins, half an hour earlier or later."""
+        at = dict(self.times); hour, minute = map(int, at[which].split(":")); new = (hour * 60 + minute + by) % 1440
+        at[which] = f"{new // 60:02d}:{new % 60:02d}"
+        if at["light"] != at["dark"]:
+            self.times = at; self.when[which].set_text(at[which]); self.theme("times", at["light"], at["dark"])
+
     def refresh(self):
+        words = ask(THEME, "status").split()
+        if len(words) == 4:
+            self.times = {"light": words[2], "dark": words[3]}
+            for key, b in self.looks.items():
+                mark(b, "on", key == words[0])
+            for key, label in self.when.items():
+                label.set_text(self.times[key])
+            self.hours.set_visible(words[0] == "auto")
         words = ask("brightnessctl", "-m").split(",")
         if len(words) > 3:
             v = int(words[3].rstrip("%")); self.slide.show_value(v)
@@ -476,7 +505,7 @@ class Music(Panel):
         self.lines = [text("", "lyric", wrap=2) for _ in range(4)]
         side = box(self.title, self.artists, self.album, box(self.explicit, self.facts, gap=6), down=True, gap=3); side.set_hexpand(True)
         self.words = box(*self.lines, down=True, gap=3)
-        self.likes, self.asking, self.track, self.undo = {}, set(), None, None
+        self.likes, self.track, self.undo = {}, None, None          # likes: what was pressed here, until the feed says the same
         self.heart, self.heart_words = text(I["heart"], "icon"), text("Like")
         self.like_button = button(box(self.heart, self.heart_words, gap=4), self.like, "tall")
         self.tools = box(self.like_button, button(box(text(I["ban"], "icon"), text("Block song"), gap=4), self.block_song, "tall"),
@@ -498,7 +527,7 @@ class Music(Panel):
     def open(self):
         for w in (self.pick, self.told, self.listing):
             w.hide()
-        self.asking.clear()
+        self.likes.clear()
         return Panel.open(self)
 
     def show_more(self, s):
@@ -523,27 +552,28 @@ class Music(Panel):
     # -- Liked Songs, through spotify-like --
 
     def like(self):
-        track = self.track
-        if self.likes.get(track) == "nobody":                      # not signed in yet: that needs a few steps, in a window of its own
+        track, was = self.track, self.liked()
+        if not (HOME / ".local/share/spotify-like/login.json").exists():      # not signed in yet: that needs a few steps, in a window of its own
             return launch("kitty", "--class", "spotify-like", "--title", "Connect Spotify", "-e", "bash", "-c", 'spotify-like connect; read -rsn1 -p "  Press any key to close."')
-        if track and self.likes.get(track) in ("yes", "no"):
-            was = self.likes[track]; self.likes[track] = "no" if was == "yes" else "yes"; self.show_like()
-            def then(worked, words):
-                if not worked:
-                    self.likes[track] = was; self.tell(words.splitlines()[-1] if words else "Spotify did not answer")
-                self.show_like()
-            run("spotify-like", "add" if was == "no" else "remove", track, then=then)
+        if not track or was is None:
+            return
+        self.likes[track] = not was; self.show_like()
+        def then(worked, words):
+            if not worked:
+                self.likes.pop(track, None); self.tell(words.splitlines()[-1] if words else "Spotify did not answer")
+            self.show_like()
+        run("spotify-like", "remove" if was else "add", track, then=then)
+
+    def liked(self):
+        """True, False, or None while Spotify has not said. waybar-island asks as soon as a song starts."""
+        return self.likes.get(self.track, self.told_liked)
 
     def show_like(self):
-        track = self.track; know = self.likes.get(track)
-        self.like_button.set_visible(bool(track))
-        self.heart.set_text(I["loved" if know == "yes" else "heart"]); mark(self.heart, "loved", know == "yes"); self.heart_words.set_text("Liked" if know == "yes" else "Like")
-        if track and know in (None, "nobody") and track not in self.asking:
-            self.asking.add(track)
-            def then(worked, words):
-                self.likes[track] = words if worked and words in ("yes", "no") else "nobody" if "sign" in words.lower() else None
-                self.show_like()
-            run("spotify-like", "has", track, then=then)
+        know = self.liked()
+        if self.likes.get(self.track) == self.told_liked:
+            self.likes.pop(self.track, None)
+        self.like_button.set_visible(bool(self.track))
+        self.heart.set_text(I["loved" if know else "heart"]); mark(self.heart, "loved", bool(know)); self.heart_words.set_text("Liked" if know else "Like")
 
     # -- never play these (waybar-island skips them) --
 
@@ -628,6 +658,7 @@ class Music(Panel):
         now = max(0, min(now, length or now))
         clock = lambda t: f"{int(t) // 60}:{int(t) % 60:02d}"
         track, self.track = self.track, s.get("track")
+        self.told_liked = s.get("liked")
         self.song_title, self.artist_names = s["title"], s.get("artists") or [s.get("artist", "")]
         if track != self.track:
             self.pick.hide()
@@ -1145,9 +1176,9 @@ label { color: @main-fg; }
 .dim { color: alpha(@main-fg, 0.6); }
 .off { color: alpha(@main-fg, 0.4); }
 .value { min-width: 34px; }
-.good { color: #a6e3a1; } .warn { color: #ffcc66; } .bad { color: #ff7b72; }
+.good { color: @good; } .warn { color: @warn; } .bad { color: @bad; }
 .badge { font-size: 10px; background: alpha(@main-fg, 0.14); border-radius: 4px; padding: 0 5px; }
-.loved { color: #ff6b81; }
+.loved { color: @loved; }
 .lyric { color: alpha(@main-fg, 0.45); } .lyric.now { color: @main-fg; font-weight: 600; }
 button { background: none; border: none; border-radius: 8px; padding: 5px 8px; min-height: 18px; min-width: 0; transition: background-color 0.15s ease; }
 button:hover { background: alpha(@main-fg, 0.09); }
@@ -1172,13 +1203,15 @@ scrolledwindow, viewport { background: none; border: none; } scrolledwindow unde
 scrollbar { background: none; border: none; } scrollbar slider { background: alpha(@main-fg, 0.25); min-width: 3px; border: none; border-radius: 2px; margin: 0; }
 """
 COLOURS = HOME / ".config/waybar/colors.css"
+PLAIN = "".join(f"@define-color {name} {colour};\n" for name, colour in {"main-bg": "#11111b", "main-fg": "#cdd6f4", "wb-act-bg": "#a6adc8", "wb-act-fg": "#313244", "good": "#a6e3a1",
+                "warn": "#ffcc66", "bad": "#ff7b72", "loved": "#ff6b81"}.items())      # until scripts/colors has written the real ones
 
 
 def dress(css):
     try:
-        colours = COLOURS.read_text()
+        colours = PLAIN + COLOURS.read_text()
     except OSError:
-        colours = "@define-color main-bg #11111b; @define-color main-fg #cdd6f4; @define-color wb-act-bg #a6adc8; @define-color wb-act-fg #313244;"
+        colours = PLAIN
     try:
         css.load_from_data((colours + STYLE).encode())
     except GLib.Error as e:

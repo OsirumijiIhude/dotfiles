@@ -429,6 +429,10 @@ static gboolean graph_draw(GtkWidget *label, cairo_t *cr, gpointer data) {      
     if (!s) return FALSE;
     gboolean memory = !strcmp(gtk_widget_get_name(label), "memory");
     double W = gtk_widget_get_allocated_width(label), H = gtk_widget_get_allocated_height(label) - 2, dx = W / SAMPLES, top = H * 0.16, room = H - top;
+    GdkRGBA back = {0};
+    gtk_style_context_lookup_color(gtk_widget_get_style_context(label), "main-bg", &back);
+    gboolean light = 0.299 * back.red + 0.587 * back.green + 0.114 * back.blue > 0.55;      // a light bar needs darker, stronger graphs
+    double shade = light ? 0.62 : 1;
     // Each part has the colour of the ten minutes around it
     cairo_pattern_t *colours = cairo_pattern_create_linear(0, 0, W, 0);
     for (int i = 0; i <= SAMPLES; i += 5) {
@@ -436,7 +440,7 @@ static gboolean graph_draw(GtkWidget *label, cairo_t *cr, gpointer data) {      
         for (int k = MAX(i - 5, 0); k <= MIN(i + 5, SAMPLES); k++) if (s->v[k] >= 0) { sum += s->v[k]; n++; }
         if (!n) continue;
         meaning(sum / n, memory, rgb);
-        cairo_pattern_add_color_stop_rgb(colours, (double)i / SAMPLES, rgb[0], rgb[1], rgb[2]);
+        cairo_pattern_add_color_stop_rgb(colours, (double)i / SAMPLES, rgb[0] * shade, rgb[1] * shade, rgb[2] * shade);
     }
     #define Y(i) (H - (room - 1) * s->v[i] / 100)
     cairo_push_group(cr);
@@ -458,7 +462,7 @@ static gboolean graph_draw(GtkWidget *label, cairo_t *cr, gpointer data) {      
             cairo_push_group(cr);
             cairo_append_path(cr, line); cairo_path_destroy(line);
             cairo_set_line_width(cr, 1); cairo_set_source(cr, colours); cairo_stroke(cr);
-            cairo_pop_group_to_source(cr); cairo_paint_with_alpha(cr, 0.40);
+            cairo_pop_group_to_source(cr); cairo_paint_with_alpha(cr, light ? 0.55 : 0.40);
         }
         a = b;
     }
@@ -542,6 +546,7 @@ static void part_add(Parts *ps, GtkWidget *label, const char *panel) {
         if (!series) log_read();
         series_of(gtk_widget_get_name(label));
         g_signal_connect(label, "draw", G_CALLBACK(graph_draw), p);
+        gtk_widget_queue_draw(label);                      // the last hour is there at once, not only when the number changes
     }
     ps->all = g_list_prepend(ps->all, p);
 }

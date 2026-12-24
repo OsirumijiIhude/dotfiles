@@ -27,7 +27,7 @@ hl.config({
     decoration = {
         rounding           = 10,
         active_opacity     = 0.90,
-        inactive_opacity   = 0.75,
+        inactive_opacity   = 0.90,              -- the same as active: text must not fade when another window gets the focus
         fullscreen_opacity = 1,
         dim_special        = 0.3,
         shadow = { enabled = false },

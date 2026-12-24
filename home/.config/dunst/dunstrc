@@ -78,8 +78,13 @@
     history_ignore = yes
 
 # KDE Connect only brings calls (its other phone notifications are switched off in KDE Connect itself): a call comes before everything else and stays longer.
+[phone_rest]
+    appname = "^KDE Connect$"
+    skip_display = yes
 [phone]
     appname = "^KDE Connect$"
+    body = ".*[Cc]all.*"
+    skip_display = no
     urgency = critical
     override_dbus_timeout = 25
 

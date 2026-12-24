@@ -28,6 +28,8 @@ from pathlib import Path
 
 FOLDER = Path.home() / ".local/share/spotify-like"
 LOGIN = FOLDER / "login.json"
+LIKED = FOLDER / "liked.json"          # what Spotify last said about each song; the bar reads it
+os.environ.setdefault("RES_OPTIONS", "single-request-reopen")      # some routers lose one of two name lookups made at once: 5 seconds each time
 PORT = 8898
 BACK = f"http://127.0.0.1:{PORT}/callback"
 MAY = "user-library-read user-library-modify"
@@ -97,6 +99,18 @@ def library(method, track, end=""):
     return got
 
 
+def remember(track, liked):
+    with open(FOLDER / "liked.lock", "w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        try:
+            known = json.loads(LIKED.read_text())
+        except (OSError, ValueError):
+            known = {}
+        if known.get(track) != liked:
+            known.pop(track, None); known[track] = liked
+            new = LIKED.with_suffix(".new"); new.write_text(json.dumps(dict(list(known.items())[-5000:]))); os.replace(new, LIKED)
+
+
 def connect():
     print(f"""
   Two things, once:
@@ -144,11 +158,11 @@ def main():
     if what == "connect":
         connect()
     elif what == "has":
-        print("yes" if library("GET", track, "/contains") == [True] else "no")
+        liked = library("GET", track, "/contains") == [True]; remember(track, liked); print("yes" if liked else "no")
     elif what in ("add", "remove"):
-        library("PUT" if what == "add" else "DELETE", track)
+        library("PUT" if what == "add" else "DELETE", track); remember(track, what == "add")
     elif what == "forget":
-        LOGIN.unlink(missing_ok=True); print("Signed out here.")
+        LOGIN.unlink(missing_ok=True); LIKED.unlink(missing_ok=True); print("Signed out here.")
     else:
         print(__doc__)
 

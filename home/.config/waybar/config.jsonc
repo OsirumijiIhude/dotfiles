@@ -1,5 +1,5 @@
 // Waybar config. Style: style.css (colours in colors.css, from the wallpaper). Helper scripts: scripts/ and ~/.local/bin.
-// Left: the machine, the time. Middle: where you are, and what is playing. Right: the connection, the session.
+// Left: the machine, the connection, the time. Middle: where you are. Right: what is playing, the session. With a song on, both sides are equally wide.
 {
     "layer": "top",
     "position": "top",
@@ -12,9 +12,9 @@
     "spacing": 0,
     "reload_style_on_change": true,
 
-    "modules-left": ["group/pill#machine", "group/pill#time", "custom/privacy"],
-    "modules-center": ["custom/balance", "group/pill#place", "cffi/island", "custom/island-plain"],
-    "modules-right": ["group/pill#link", "group/pill#session", "cffi/parts"],
+    "modules-left": ["group/pill#machine", "group/pill#link", "group/pill#time", "custom/privacy"],
+    "modules-center": ["group/pill#place"],
+    "modules-right": ["cffi/island", "custom/island-plain", "group/pill#session", "cffi/parts"],
 
     "group/pill#machine": {
         "orientation": "inherit",
@@ -84,9 +84,9 @@
             "on-scroll": 1,
             "on-click-right": "mode",
             "format": {
-                "months": "<span color='#ffead3'><b>{}</b></span>",
-                "weekdays": "<span color='#ffcc66'><b>{}</b></span>",
-                "today": "<span color='#ff6699'><b>{}</b></span>"
+                "months": "<b>{}</b>",
+                "weekdays": "<span alpha='60%'>{}</span>",
+                "today": "<span color='#e0457b'><b>{}</b></span>"
             }
         },
         "actions": {
@@ -186,11 +186,6 @@
         "exec": "[ $(dunstctl is-paused 2>/dev/null)x = truex ] && echo 󰂛 || echo 󰂚",
         "interval": "once",
         "signal": 11,
-        "tooltip": false
-    },
-    // Nothing to see: as wide as the song on the other side, so the workspaces stand exactly in the middle of the screen.
-    "custom/balance": {
-        "format": " ",
         "tooltip": false
     },
     "cffi/parts": {

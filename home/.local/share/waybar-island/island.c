@@ -1,4 +1,4 @@
-// The media island: a native Waybar widget (GTK 3) in the middle of the bar.
+// The media island: a native Waybar widget (GTK 3).
 //
 // A round cover with the song's progress as a ring around it, and one line of text: the title, which glides into the line
 // of the lyrics being sung and comes back in the instrumental parts. Lines too long for the island pan across it in the time
@@ -32,13 +32,14 @@ const size_t wbcffi_version = 2;
 
 // ---------- Measures ----------
 
-#define WIDTH 300              // of the island, always: also while nothing plays, so nothing beside it moves (style.css: #custom-balance)
+#define WIDTH 372              // of the island, always: also while nothing plays, so nothing beside it moves (it is as wide as the left side of the bar needs to match)
 #define PILL 32                // its height, like the other pills
 #define COVER 22               // width and height of the cover
 #define COVER_FILE 256         // width and height of the picture the feed writes
 #define RING 13.2              // from the middle of the cover to the progress line around it
 #define TEXT_LEFT 40           // where the text begins
 #define TEXT_RIGHT 12          // room left after it
+#define HEART 15               // room for the heart of a song that is in Liked Songs
 #define CONTROLS 56            // room the controls take while hovering
 #define FADE 16                // width over which text fades out at the edges
 #define GLIDE 0.34             // seconds for one text to replace another
@@ -57,7 +58,7 @@ static struct {
     GOutputStream *say;
     GCancellable *stop;
     guint retry;
-    gboolean on, playing, has_accent;
+    gboolean on, playing, liked, has_accent;
     char *title, *artist, *album, *cover_path;
     double length, start, position, since;       // since: when this song came up
     GdkRGBA accent;
@@ -148,6 +149,8 @@ static void song_from(JsonObject *o) {
     other |= set_string(&song.artist, text_of(o, "artist"));
     if (other || !was_on) song.since = clock_now();
     set_string(&song.album, text_of(o, "album"));
+    JsonNode *liked = json_object_get_member(o, "liked");
+    song.liked = liked && JSON_NODE_HOLDS_VALUE(liked) && json_node_get_boolean(liked);
     song.length = number_of(o, "length");
     song.start = number_of(o, "start");
     song.position = number_of(o, "position");
@@ -237,7 +240,11 @@ static GdkRGBA colour(View *v, const char *name, const char *otherwise) {
 static GdkRGBA mix(GdkRGBA a, GdkRGBA b, double t) {
     return (GdkRGBA){a.red + (b.red - a.red) * t, a.green + (b.green - a.green) * t, a.blue + (b.blue - a.blue) * t, 1};
 }
-static GdkRGBA accent_of(View *v) { return song.has_accent ? song.accent : colour(v, "wb-act-bg", "#d9a987"); }
+static gboolean is_light(GdkRGBA c) { return 0.299 * c.red + 0.587 * c.green + 0.114 * c.blue > 0.55; }
+static GdkRGBA accent_of(View *v) {                        // the feed makes it light enough for a dark bar; a light bar needs it darker
+    if (!song.has_accent) return colour(v, "wb-act-bg", "#d9a987");
+    return is_light(colour(v, "main-bg", "#171312")) ? mix(song.accent, (GdkRGBA){0, 0, 0, 1}, 0.45) : song.accent;
+}
 static void paint(cairo_t *cr, GdkRGBA c, double alpha) { cairo_set_source_rgba(cr, c.red, c.green, c.blue, alpha); }
 
 // ---------- Text ----------
@@ -360,6 +367,17 @@ static void skip(cairo_t *cr, double x, double y, double size, int way) {
     cairo_rectangle(cr, x + way * size * 0.52 - 0.8, y - size / 2 - 0.4, 1.6, size + 0.8);
     cairo_fill(cr);
 }
+static void heart(cairo_t *cr, double x, double y, double size) {
+    double r = size / 2;
+    cairo_move_to(cr, x, y + r * 0.95);
+    cairo_curve_to(cr, x - r * 1.9, y - r * 0.25, x - r * 0.85, y - r * 1.45, x, y - r * 0.42);
+    cairo_curve_to(cr, x + r * 0.85, y - r * 1.45, x + r * 1.9, y - r * 0.25, x, y + r * 0.95);
+    cairo_close_path(cr);
+    cairo_fill(cr);
+}
+static double text_room(double hover) {                    // what the heart or the controls leave for the text
+    return WIDTH - TEXT_LEFT - TEXT_RIGHT - (song.liked ? HEART * (1 - smooth(hover)) : 0) - (CONTROLS - TEXT_RIGHT + 8) * smooth(hover);
+}
 static double control_x(int which, double right) { return right - 14 - (ON_NEXT - which) * 25; }
 
 // ---------- Drawing ----------
@@ -433,13 +451,18 @@ static gboolean draw(GtkWidget *area, cairo_t *cr, gpointer data) {
     }
 
     // The text
-    double left = x + TEXT_LEFT, right = x + w - TEXT_RIGHT, room = right - left - (CONTROLS - TEXT_RIGHT + 8) * smooth(v->hover);
+    double left = x + TEXT_LEFT, room = text_room(v->hover) - (WIDTH - w);
     double glide = ease_out((now - v->now.from) / GLIDE), strength = 0.62 + 0.38 * v->alive;
     if (glide < 1) moving = TRUE;
     if (room > 40) {
         GdkRGBA sung = mix(front, accent, 0.30);
         if (glide < 1) draw_text(cr, v, &v->before, left, room, cy - 11 * glide, (1 - glide) * (1 - glide) * strength, now, v->before.lyric ? sung : front, &moving);
         draw_text(cr, v, &v->now, left, room, cy + 11 * (1 - glide), glide * strength, now, v->now.lyric ? sung : front, &moving);
+    }
+
+    if (song.liked && v->hover < 0.99) {
+        paint(cr, colour(v, "loved", "#ff6b81"), (1 - smooth(v->hover)) * strength);
+        heart(cr, x + w - TEXT_RIGHT - 4.5, cy + 0.5, 9);
     }
 
     // The controls
@@ -476,7 +499,7 @@ static gboolean towards(double *value, double target, double dt, double speed) {
 
 static gboolean text_moves(View *v, double now) {
     gboolean moving = now - v->now.from < GLIDE;
-    double room = WIDTH - TEXT_LEFT - TEXT_RIGHT - (CONTROLS - TEXT_RIGHT + 8) * smooth(v->hover);
+    double room = text_room(v->hover);
     text_measure(v, &v->now);
     pan(&v->now, room, now, &moving);
     return moving;

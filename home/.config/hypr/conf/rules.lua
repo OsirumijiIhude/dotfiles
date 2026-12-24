@@ -30,8 +30,8 @@ rule("float-monitors", { initial_title = "^(top|btop|htop)$" }, { float = true }
 -- Own tools
 rule("privacy-report", { class = "^(privacy-report|game-mode-stats)$" }, { float = true, center = true, size = { 1000, 720 } })
 
--- Opacity: Chrome stays solid when focused; Dolphin is always solid.
-rule("opacity-chrome",  { class = "^(google-chrome)$" },      { opacity = "1.0 override 0.75 override 1" })
+-- Opacity: Chrome and Dolphin are always solid.
+rule("opacity-chrome",  { class = "^(google-chrome)$" },      { opacity = "1.0 override 1.0 override 1.0 override" })
 rule("opacity-dolphin", { class = "^org\\.kde\\.dolphin$" }, { opacity = "1.0 override 1.0 override 1.0 override" })
 
 -- Layers: blur behind the bar, menus and notifications, but not behind their fully transparent parts.

@@ -8,4 +8,5 @@ keep nm-applet --indicator                # tray: networks
 keep blueman-applet                       # tray: Bluetooth
 keep udiskie --no-automount --smart-tray  # tray: USB drives
 pgrep -u "$UID" -f "^bash [^ ]*/sounds watch" > /dev/null || { echo "starting sounds"; setsid -f sounds watch > /dev/null 2>&1 < /dev/null; }      # plugged in, pulled out
+pgrep -u "$UID" -f "^bash [^ ]*/theme watch" > /dev/null || { echo "starting theme"; setsid -f ~/.config/hypr/scripts/theme watch > /dev/null 2>&1 < /dev/null; }      # light by day, dark in the evening
 keep bar-panels                           # the panels under the bar: network, sound, brightness, song

@@ -22,6 +22,7 @@ import colorsys
 import compression.zstd
 import gzip
 import hashlib
+import io
 import json
 import os
 import re
@@ -39,6 +40,7 @@ import gi
 gi.require_version("Gio", "2.0")
 from gi.repository import Gio, GLib
 
+os.environ.setdefault("RES_OPTIONS", "single-request-reopen")      # some routers lose one of two name lookups made at once: 5 seconds each time
 HOME = Path.home()
 CACHE = HOME / ".cache/waybar-island"
 COVERS = CACHE / "covers"
@@ -46,6 +48,8 @@ KEEP_COVERS = 200
 MUSIC = HOME / "Music"
 SPOTIFY = HOME / ".cache/spotify/Browser/Cache/Cache_Data"
 BLOCKED = HOME / ".config/waybar-island/blocked.json"
+LIKED = HOME / ".local/share/spotify-like/liked.json"             # kept by spotify-like
+DOWNLOADS = HOME / ".cache/spotify"                               # Storage and Data: songs and covers of the Spotify app
 WIDGET = HOME / ".local/lib/waybar/island.so"
 
 PAUSED_FOR = 180           # seconds a paused song stays on the bar
@@ -88,6 +92,71 @@ def cache_file(path):
         return unpack(content)
     except (OSError, ValueError, struct.error, EOFError, compression.zstd.ZstdError):
         return None
+
+
+def spotify_thumbnail(url):
+    """The 64-pixel picture that Spotify's lists show, if the app still has it."""
+    album = re.fullmatch(r"https://i\.scdn\.co/image/ab67616d0000\w{4}(\w{24})", url)
+    return next(filter(None, (from_spotify(f"https://i.scdn.co/image/ab67616d0000{kind}{album[1]}") for kind in ("11eb", "4851"))), None) if album else None
+
+
+def look_of(data, side=8):
+    """A picture as side x side averaged colours, to compare two copies of it."""
+    from PIL import Image
+    picture = Image.open(io.BytesIO(data)); picture.draft("RGB", (64, 64))
+    return picture.convert("RGB").resize((side, side), Image.Resampling.BOX).tobytes()
+
+
+def downloaded_cover(url):
+    """The large cover of a downloaded song. Spotify keeps those as plain pictures whose names say nothing about the song, so the one
+    that looks like the song's thumbnail is taken: it must be very close, or it is not used. The looks are remembered in COVERS."""
+    thumbnail = spotify_thumbnail(url)
+    if not thumbnail:
+        return None
+    try:
+        index = COVERS.parent / "downloads.json"
+        try:
+            known = json.loads(index.read_text())
+        except (OSError, ValueError):
+            known = {}
+        seen, new = {}, False
+        for top in ("Storage", "Data"):
+            for folder in os.scandir(DOWNLOADS / top):
+                for file in os.scandir(folder.path) if folder.is_dir() else ():
+                    name = f"{top}/{folder.name}/{file.name}"
+                    if name in known:
+                        seen[name] = known[name]; continue
+                    new = True; seen[name] = ""                       # not a large picture
+                    if 15_000 < file.stat().st_size < 1_500_000:
+                        with open(file.path, "rb") as f:
+                            data = f.read(3)
+                            if data == b"\xff\xd8\xff":
+                                data += f.read()
+                                try:
+                                    if picture_width(data) >= 500:
+                                        seen[name] = look_of(data).hex()
+                                except (OSError, SyntaxError, ValueError):
+                                    pass
+        if new or len(seen) != len(known):
+            index.parent.mkdir(parents=True, exist_ok=True)
+            part = index.with_suffix(".part"); part.write_text(json.dumps(seen)); os.replace(part, index)
+        off = lambda a, b: sum((x - y) ** 2 for x, y in zip(a, b)) / len(a)
+        want = look_of(thumbnail)
+        near = sorted((off(want, bytes.fromhex(look)), name) for name, look in seen.items() if look)[:4]
+        want, best = look_of(thumbnail, 24), None
+        for rough, name in near:
+            if rough < 90:
+                data = (DOWNLOADS / name).read_bytes(); score = off(want, look_of(data, 24))
+                if score < 140 and (best is None or score < best[0]):
+                    best = score, data
+        return best and best[1]
+    except (ImportError, OSError, ValueError, SyntaxError):
+        return None
+
+
+def picture_width(data):
+    from PIL import Image
+    return Image.open(io.BytesIO(data)).width
 
 
 def track_id(meta):
@@ -143,6 +212,7 @@ def art_file(url):
             album = re.fullmatch(r"https://i\.scdn\.co/image/ab67616d0000\w{4}(\w{24})", url)
             for kind in ("b273", "aa54", "1e02", "e1a3") if album else ():      # the same cover, 640 or 300 pixels wide
                 data = data or from_spotify(f"https://i.scdn.co/image/ab67616d0000{kind}{album[1]}")
+            data = data or downloaded_cover(url)
             if not data:
                 try:
                     request = urllib.request.Request(url, headers={"User-Agent": "waybar-island"})
@@ -380,6 +450,7 @@ class Feed:
         self.hide = 0
         self.guard = False       # only the bar's own feed skips blocked songs
         self.skips, self.skipped = [], None
+        self.liked = {}          # Spotify songs: is it in Liked Songs? What was last known, until Spotify answers
         self.loop = GLib.MainLoop()
         self.bus = Gio.bus_get_sync(Gio.BusType.SESSION)
         listen = lambda sender, interface, member, path, arg, flags, then: self.bus.signal_subscribe(
@@ -494,6 +565,8 @@ class Feed:
             self.song, self.extra, self.skipped = song, {}, None
             threading.Thread(target=self.find_lyrics, args=(song, length), daemon=True).start()
             threading.Thread(target=self.find_details, args=(song,), daemon=True).start()
+            if self.guard and track_id(meta):
+                threading.Thread(target=self.ask_liked, args=(song, track_id(meta)), daemon=True).start()
         art = meta.get("mpris:artUrl", "")
         if self.extra.get("url") != art:
             self.extra["url"] = art
@@ -504,7 +577,8 @@ class Feed:
         self.tell({"on": True, "playing": playing, "title": song[1], "artist": clean_artist(song[2]),
                    "album": str(meta.get("xesam:album", "")).strip(), "length": round(length, 1),
                    "start": round(self.start, 2), "position": round(self.position, 2),
-                   "cover": self.extra.get("cover"), "accent": self.extra.get("accent"), "lyrics": self.extra.get("lyrics", []), "track": track_id(meta), **self.extra.get("details", {})})
+                   "cover": self.extra.get("cover"), "accent": self.extra.get("accent"), "lyrics": self.extra.get("lyrics", []), "track": track_id(meta),
+                   "liked": self.liked.get(track_id(meta)), **self.extra.get("details", {})})
 
     def time_is_up(self):
         self.hide = 0
@@ -565,6 +639,26 @@ class Feed:
             if text and parse_lrc(text):
                 self.found(song, lyrics=[[round(max(0, t - EARLY), 2), words] for t, words in parse_lrc(text)])
         self.keep_trying(song, job)
+
+    # -- Liked Songs --
+
+    def read_liked(self):
+        try:
+            self.liked = json.loads(LIKED.read_text())
+        except (OSError, ValueError):
+            self.liked = {}
+
+    def ask_liked(self, song, track):
+        """Ask as soon as a song starts, so the heart is right before anyone looks. The answer comes through the file LIKED."""
+        for wait in RETRY:
+            time.sleep(wait)
+            if song != self.song or not LIKED.with_name("login.json").exists():
+                return
+            try:
+                if subprocess.run(["spotify-like", "has", track], stdin=subprocess.DEVNULL, capture_output=True, timeout=60).returncode in (0, 2):
+                    return
+            except (OSError, subprocess.TimeoutExpired):
+                pass
 
     # -- songs that must never play --
 
@@ -632,6 +726,9 @@ def feed():
     BLOCKED.parent.mkdir(parents=True, exist_ok=True)
     changed = Gio.File.new_for_path(str(BLOCKED)).monitor_file(Gio.FileMonitorFlags.WATCH_MOVES, None)     # blocked just now: skip it now
     changed.connect("changed", lambda *_: it.update())
+    it.read_liked(); LIKED.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    likes = Gio.File.new_for_path(str(LIKED)).monitor_file(Gio.FileMonitorFlags.WATCH_MOVES, None)
+    likes.connect("changed", lambda *_: (it.read_liked(), it.update()))
     it.update()
     def typed(channel, condition):
         line = sys.stdin.readline()

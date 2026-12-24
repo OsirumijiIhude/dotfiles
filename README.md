@@ -19,14 +19,15 @@ No framework underneath; everything the desktop does is in the files listed in `
 Waybar with two small native parts, `.local/share/waybar-island/{island,bar}.c` (`waybar-start` builds them when they changed),
 and panels under it, `bar-panels`. `session-helpers` keeps the background programs running.
 
-- **Middle**: three workspace slots, and the song to their right. The slots never move.
+- **Left**: the machine, the connection, the time. **Middle**: three workspace slots that never move. **Right**: the song, the session.
 - **Graphs** behind processor, graphics and memory: the last hour. Every minute is kept for 30 days in `~/.local/share/bar-stats`.
-- **Song panel** (hover): cover, lyrics, album, release date, track, label. Read from the Spotify app's own cache first, then
+- **Song panel** (hover): cover, lyrics, album, release date, track, label. Read from the Spotify app's own cache and downloads first, then
   `~/Music`, then the internet. The heart needs your own app on developer.spotify.com, and connects with `spotify-like connect`.
   Blocked songs and artists are skipped as soon as they start; the list is `~/.config/waybar-island/blocked.json`.
 - **Wi-Fi panel** (click): networks, hotspot, Bluetooth, safe mode, game modes, ping, data used.
 - **Sound panel** (hover): volume, microphone, output and the alert sounds: silent, soft (KDE's Ocean) or Minecraft. The last
   set is made from the game installed on the machine; its sounds are not in this repo.
+- **Screen panel** (hover): brightness, and light or dark for the whole desktop, by the clock or fixed (`hypr/scripts/theme`).
 - **Bell** (click): the latest notifications. A click goes to the program. **Battery** (hover): power modes.
 - The Claude and OpenAI percentages need a script called `ai-usage`, which is not in this repo.
 - The icons are [Lucide](https://lucide.dev) in a small font, built by `.local/share/bar-icons/build.py`.
