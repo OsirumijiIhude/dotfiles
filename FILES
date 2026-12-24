@@ -67,6 +67,7 @@
 
 # File manager and other KDE / Qt programs
 .config/kdeglobals
+.local/share/color-schemes/SoftLight.colors
 .config/dolphinrc
 .config/qt6ct/qt6ct.conf
 .local/share/kxmlgui5/dolphin/dolphinui.rc

@@ -3,7 +3,7 @@ heat() {
     local look='' i=0 limit
     local shades=('#5b9dff' '#4dc9e6' '#7bd88f' '#c8e06a' '#ffd84d' '#ff9f43' '#ff5c4d' '#ff2a2a')
     { read -r look < ~/.local/state/theme; } 2> /dev/null
-    [ "$look" = light ] && shades=('#1f5fd6' '#0b7690' '#2a7a3c' '#5a7200' '#856300' '#a85200' '#c42b27' '#b00020')
+    [ "$look" = light ] && shades=('#194fb5' '#085f75' '#1f6430' '#485c00' '#6b4f00' '#874100' '#a5201d' '#94001b')
     for limit in 35 45 55 65 72 80 88; do (( $1 <= limit )) && break; i=$(( i + 1 )); done
     heat=${shades[i]}
 }

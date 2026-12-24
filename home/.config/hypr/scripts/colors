@@ -65,13 +65,13 @@ if light:
             v -= 0.01
         return colorsys.hsv_to_rgb(hue, sat, v)
     tint = dh if ds > 0.05 else h
-    bg, bg_alt = colorsys.hsv_to_rgb(tint, 0.025, 0.97), colorsys.hsv_to_rgb(tint, 0.05, 0.89)
+    bg, bg_alt = colorsys.hsv_to_rgb(tint, 0.055, 0.83), colorsys.hsv_to_rgb(tint, 0.075, 0.74)      # paper in the shade, not white
     strength = min(max(s * 1.4, 0.35), 0.80) if s > 0.12 else 0.12
     accent, accent2 = readable(h, strength, bg, 4.8), readable((h + 0.06) % 1, strength * 0.8, bg, 5.5)
-    inactive, inactive2 = colorsys.hsv_to_rgb(h, 0.12, 0.72), colorsys.hsv_to_rgb(h, 0.08, 0.80)
-    fg = colorsys.hsv_to_rgb(tint, 0.30, 0.13)
+    inactive, inactive2 = colorsys.hsv_to_rgb(h, 0.14, 0.62), colorsys.hsv_to_rgb(h, 0.10, 0.70)
+    fg = colorsys.hsv_to_rgb(tint, 0.30, 0.10)
 # signals: fine, look, problem, a mode is on, liked
-signals = dict(good="2b7a30", warn="8a5c00", bad="c62828", busy="a85500", loved="d6304f") if light else dict(good="a6e3a1", warn="ffcc66", bad="ff6b6b", busy="ffb454", loved="ff6b81")
+signals = dict(good="1f6424", warn="6f4a00", bad="a81c1c", busy="874200", loved="b51d3c") if light else dict(good="a6e3a1", warn="ffcc66", bad="ff6b6b", busy="ffb454", loved="ff6b81")
 muted = mix(fg, bg, 0.35)
 C = {k: hexof(*v) for k, v in dict(accent=accent, accent2=accent2, inactive=inactive, inactive2=inactive2, bg=bg, bg_alt=bg_alt, fg=fg, muted=muted).items()}
 

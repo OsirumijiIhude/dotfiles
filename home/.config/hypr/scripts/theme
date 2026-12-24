@@ -27,9 +27,10 @@ apply() {
     exec 9> "$STATE/theme.lock"; flock 9
     local look scheme gtk kde
     look=$(wanted); keep "$NOW" "$look"
-    if [ "$look" = light ]; then scheme=prefer-light gtk=Catppuccin-Latte kde=BreezeLight; else scheme=prefer-dark gtk=Wallbash-Gtk kde=BreezeDark; fi
+    if [ "$look" = light ]; then scheme=prefer-light gtk=Catppuccin-Latte kde=SoftLight; else scheme=prefer-dark gtk=Wallbash-Gtk kde=BreezeDark; fi
     local themes=~/.local/share/themes
     [ -d "$themes/$gtk" ] || { [ "$look" = light ] && gtk=Adwaita || gtk=Adwaita-dark; }
+    [ "$kde" != SoftLight ] || [ -f ~/.local/share/color-schemes/SoftLight.colors ] || kde=BreezeLight
     # GTK programs, browsers and editors
     if has gsettings; then gsettings set org.gnome.desktop.interface gtk-theme "$gtk"; gsettings set org.gnome.desktop.interface color-scheme "$scheme"; fi
     [ -f ~/.config/gtk-3.0/settings.ini ] && sed -i "s/^gtk-theme-name=.*/gtk-theme-name=$gtk/" ~/.config/gtk-3.0/settings.ini
