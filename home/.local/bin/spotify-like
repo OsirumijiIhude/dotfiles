@@ -5,6 +5,7 @@
     spotify-like has TRACK          prints yes or no
     spotify-like add TRACK          put it in Liked Songs
     spotify-like remove TRACK       take it out again
+    spotify-like info TRACK         artists, release date, label, ISRC and so on, as JSON
     spotify-like forget             sign out here
 
 It may only see and change your saved songs. The sign-in is kept in ~/.local/share/spotify-like, readable by you alone.
@@ -99,6 +100,19 @@ def library(method, track, end=""):
     return got
 
 
+def info(track):
+    if not re.fullmatch(r"\w{22}", track):
+        raise Stop("That is not a Spotify song")
+    def get(what):
+        status, got = ask("GET", f"https://api.spotify.com/v1/{what}", {"Authorization": "Bearer " + signed_in()})
+        if status != 200 or not isinstance(got, dict):
+            raise Stop(f"Spotify said no ({status})", 4 if status == 404 else 3)
+        return got
+    song = get(f"tracks/{track}"); album = get(f"albums/{song['album']['id']}")
+    return {"artists": [a["name"] for a in song["artists"]], "released": album.get("release_date"), "year": (album.get("release_date") or "")[:4], "explicit": bool(song.get("explicit")),
+            "number": song.get("track_number"), "disc": song.get("disc_number"), "label": album.get("label"), "isrc": (song.get("external_ids") or {}).get("isrc")}
+
+
 def remember(track, liked):
     with open(FOLDER / "liked.lock", "w") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
@@ -159,6 +173,8 @@ def main():
         connect()
     elif what == "has":
         liked = library("GET", track, "/contains") == [True]; remember(track, liked); print("yes" if liked else "no")
+    elif what == "info":
+        print(json.dumps(info(track), ensure_ascii=False))
     elif what in ("add", "remove"):
         library("PUT" if what == "add" else "DELETE", track); remember(track, what == "add")
     elif what == "forget":

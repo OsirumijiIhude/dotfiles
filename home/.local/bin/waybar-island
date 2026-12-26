@@ -467,20 +467,24 @@ def online_lyrics(artist, title, length, saved):
 # ---------- Details ----------
 
 def details_of(meta, patient=False):
-    """Every artist, release date, label and so on. Spotify tells the desktop only the first artist; the rest is in its own cache,
-    or else on the song's public page (4 KB, no login)."""
+    """Every artist, release date, label and so on. Spotify tells the desktop only a part of it. The rest is in its own cache, or in the tags
+    of the same song in ~/Music; what neither has is asked online, once: through spotify-like, or from the song's public page (less, no login).
+    If that has to wait, Offline carries what is known so far."""
     known = {"artists": [clean_artist(a) for a in meta.get("xesam:artist") or []], "year": (re.match(r"\d{4}", str(meta.get("xesam:contentCreated", ""))) or [None])[0],
              "number": meta.get("xesam:trackNumber"), "disc": meta.get("xesam:discNumber")}
     if meta.get("xesam:autoRating"):
         known["popularity"] = round(meta["xesam:autoRating"] * 100)
+    add = lambda more: known.update({k: v for k, v in more.items() if v not in (None, "", [])})
     track = track_id(meta)
     if not track:
-        return known
+        own = own_song(meta)                                 # a video of it, say: not much, but free
+        return known | {"label": own.get("Label"), "released": own.get("OriginalDate") or own.get("Date")} if own else known
     saved = CACHE / "details" / f"{track}.json"
     try:
         old = json.loads(saved.read_text())
-        if "released" in old:
-            return old
+        add(old)
+        if "isrc" in old or old.get("asked"):
+            return known
     except (OSError, ValueError):
         pass
     number = 0
@@ -489,34 +493,43 @@ def details_of(meta, patient=False):
     try:
         song = json.loads(from_spotify(f"https://spclient.wg.spotify.com/metadata/4/track/{number:032x}?market=from_token"))
         date = song["album"]["date"]
-        known.update(artists=[a["name"] for a in song["artist"]], year=str(date["year"]), explicit=bool(song.get("explicit")),
-                     released="-".join(f"{date[k]:02d}" for k in ("year", "month", "day") if date.get(k)), number=song.get("number"), disc=song.get("disc_number"),
-                     label=song["album"].get("label"), popularity=song.get("popularity", known.get("popularity")), languages=song.get("language_of_performance") or [],
-                     isrc=next((i["id"] for i in song.get("external_id", []) if i.get("type") == "isrc"), None))
+        add(dict(artists=[a["name"] for a in song["artist"]], year=str(date["year"]), explicit=bool(song.get("explicit")),
+                 released="-".join(f"{date[k]:02d}" for k in ("year", "month", "day") if date.get(k)), number=song.get("number"), disc=song.get("disc_number"),
+                 label=song["album"].get("label"), popularity=song.get("popularity"), languages=song.get("language_of_performance") or [],
+                 isrc=next((i["id"] for i in song.get("external_id", []) if i.get("type") == "isrc"), None)))
     except (TypeError, ValueError, KeyError):
-        own = own_song(meta)
-        date = own and (own.get("OriginalDate") or own.get("Date") or "")
-        if date:                                             # it is in ~/Music as well: its tags say enough
-            known.update(artists=own["Artist"] or known["artists"], year=date[:4], released=date, label=own.get("Label"))
-            return known
+        own = own_song(meta) or {}
+        add({"label": own.get("Label"), "released": own.get("OriginalDate") or own.get("Date"), "year": (own.get("OriginalDate") or own.get("Date") or "")[:4]})
+        def wait():
+            e = Offline(); e.known = known
+            return e
         if patient:
-            raise Offline
+            raise wait()
+        try:
+            asked = subprocess.run(["spotify-like", "info", track], stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=60)
+            code = asked.returncode
+        except (OSError, subprocess.TimeoutExpired):
+            code = 2
         online("details", track)
-        try:
-            request = urllib.request.Request(f"https://open.spotify.com/embed/track/{track}", headers={"User-Agent": "Mozilla/5.0"})
-            with urllib.request.urlopen(request, timeout=20) as response:
-                page = response.read(300_000).decode()
-        except urllib.error.HTTPError as e:
-            if e.code == 404:
-                return known
-            raise Offline from e
-        except OSError as e:
-            raise Offline from e
-        try:
-            song = json.loads(re.search(r'<script id="__NEXT_DATA__"[^>]*>(.*?)</script>', page, re.S)[1])["props"]["pageProps"]["state"]["data"]["entity"]
-            known.update(artists=[a["name"] for a in song["artists"]], year=song["releaseDate"]["isoString"][:4], released=song["releaseDate"]["isoString"][:10], explicit=bool(song["isExplicit"]))
-        except (ValueError, KeyError, TypeError):
-            return known                                     # the page has changed: show what the player says
+        if code == 3:
+            raise wait() from None
+        if code == 0:
+            add(json.loads(asked.stdout))
+        else:
+            try:
+                request = urllib.request.Request(f"https://open.spotify.com/embed/track/{track}", headers={"User-Agent": "Mozilla/5.0"})
+                with urllib.request.urlopen(request, timeout=20) as response:
+                    page = response.read(300_000).decode()
+                song = json.loads(re.search(r'<script id="__NEXT_DATA__"[^>]*>(.*?)</script>', page, re.S)[1])["props"]["pageProps"]["state"]["data"]["entity"]
+                add(dict(artists=[a["name"] for a in song["artists"]], year=song["releaseDate"]["isoString"][:4], released=song["releaseDate"]["isoString"][:10], explicit=bool(song["isExplicit"])))
+            except urllib.error.HTTPError as e:
+                if e.code != 404:
+                    raise wait() from e
+            except OSError as e:
+                raise wait() from e
+            except (ValueError, KeyError, TypeError):
+                pass                                         # the page has changed: show what is known
+        known["asked"] = True
     saved.parent.mkdir(parents=True, exist_ok=True)
     saved.write_text(json.dumps(known))
     return known
@@ -745,7 +758,7 @@ class Feed:
             if song != self.song or song[0] not in self.players:
                 return
             try:
-                return job(n < PATIENT)
+                return job(n)
             except Offline:
                 pass
             except Exception as e:                           # one odd song must not leave the others without
@@ -753,20 +766,24 @@ class Feed:
                 return
 
     def find_art(self, song, url):
-        def job(patient):
-            path = art_file(url, self.players[song[0]]["meta"], patient)
+        def job(n):
+            path = art_file(url, self.players[song[0]]["meta"], n < PATIENT)
             cover = cover_from(path) if path else None
             self.found(song, url=url, cover=str(cover) if cover else None, accent=accent_from(cover) if cover else None)
         self.keep_trying(song, job)
 
     def find_details(self, song):
-        def job(patient):
-            self.found(song, details=details_of(self.players[song[0]]["meta"], patient))
+        def job(n):
+            try:
+                self.found(song, details=details_of(self.players[song[0]]["meta"], n < 1))
+            except Offline as e:
+                self.found(song, details=e.known)
+                raise
         self.keep_trying(song, job)
 
     def find_lyrics(self, song, length):
         artist, title = clean_artist(song[2]), song[1]
-        def job(patient):
+        def job(n):
             meta = self.players[song[0]]["meta"]
             saved, track = kept_lyrics(artist, title, length), track_id(meta)
             text = local_lyrics(artist, title, length)
