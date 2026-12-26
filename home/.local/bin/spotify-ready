@@ -1,0 +1,110 @@
+#!/usr/bin/env bash
+# Keeps Spotify waiting, hidden on desktop 10, so it is ready when you open it: it needs about a minute to start.
+#   spotify-ready open [LINK]    what the app menu runs: brings the waiting Spotify to you, or starts it
+#   spotify-ready watch          runs with the session (session-helpers)
+#   spotify-ready status         whether it may wait now, and if not, why
+#
+# It waits only on mains power in performance mode, while the laptop is cool and has memory to spare. When that ends it is closed,
+# unless it plays, is on the screen, or was used in the last ten minutes. A Spotify that you started yourself is never closed, and
+# nor is one that you open again after it was closed: that one is yours until the next login. If you
+# close the waiting one, it stays closed until the next login. When memory runs out, the kernel ends Spotify before anything else, but
+# not while it plays: then it counts like any other program.
+AC=${AC:-/sys/class/power_supply/AC/online} STATS=${STATS:-$HOME/.local/share/bar-stats} TICK=${TICK:-30} MEMINFO=${MEMINFO:-/proc/meminfo}
+session=${HYPRLAND_INSTANCE_SIGNATURE:-}
+mine=${XDG_RUNTIME_DIR:-/run/user/$UID}/spotify-ready${session:+.${session##*_}}      # process id of the Spotify that this started
+closed=$mine.closed enough=$mine.enough                                    # there when it has been closed once, and when it is not to be started again: in this session
+USED_FOR=${USED_FOR:-600} AGAIN=${AGAIN:-1800}                             # seconds: how long it counts as in use; pause after closing it
+class='class:^([Ss]potify)$'
+
+main_pid() { local p; for p in $(pgrep -u "$UID" -f '/share/spotify/spotify( |$)'); do tr '\0' ' ' < "/proc/$p/cmdline" 2>/dev/null | grep -q -- '--type=' || { echo "$p"; return; }; done; return 1; }
+window() { hyprctl clients -j | jq -r 'first(.[]|select(.class|test("^[Ss]potify$"))|.workspace.id) // empty'; }
+playing() { busctl --user get-property org.mpris.MediaPlayer2.spotify /org/mpris/MediaPlayer2 org.mpris.MediaPlayer2.Player PlaybackStatus 2>/dev/null | grep -q Playing; }
+on_screen() { local w; w=$(window); [ -n "$w" ] && hyprctl monitors -j | jq -e --argjson w "$w" 'any(.[]; .activeWorkspace.id == $w or .specialWorkspace.id == $w)' > /dev/null; }
+dispatch() { hyprctl dispatch "$1" > /dev/null; }
+
+look() { # sets $may (yes: may start, keep: may stay, no) and $why
+    local mode line minute cpu temp gpu free h name
+    may=yes why="cool, enough memory, on mains power, performance mode"
+    [ "$(cat "$AC" 2>/dev/null)" = 1 ] || { may=no why="not on mains power"; return; }
+    mode=$(busctl --system get-property org.freedesktop.UPower.PowerProfiles /org/freedesktop/UPower/PowerProfiles org.freedesktop.UPower.PowerProfiles ActiveProfile 2>/dev/null)
+    [[ $mode = *performance* ]] || { may=no why="power mode is not performance"; return; }
+    free=$(awk '/^MemAvailable/{print int($2/1024)}' "$MEMINFO")
+    line=$(tail -n 1 "$STATS/$(date +%F).csv" 2>/dev/null); IFS=, read -r minute cpu _ _ temp gpu <<< "$line"      # the bar's readings: means of a minute
+    if ! [[ $minute =~ ^[0-9]+$ ]] || [ $(( $(date +%s) / 60 - minute )) -gt 3 ]; then                              # no bar: only the processor's sensor
+        cpu=0 gpu=0 temp=0; for h in /sys/class/hwmon/hwmon*; do read -r name < "$h/name"; case $name in coretemp|k10temp) temp=$(( $(cat "$h/temp1_input") / 1000 )) ;; esac; done
+    fi
+    cpu=${cpu:-0} temp=${temp:-0} gpu=${gpu:-0}
+    if   [ "$free" -lt 4000 ]; then may=no why="only $free MB of memory left"
+    elif [ "$temp" -ge 87 ];   then may=no why="processor at $temp °C"
+    elif [ "$gpu" -ge 82 ];    then may=no why="graphics card at $gpu °C"
+    elif [ "$cpu" -ge 90 ];    then may=no why="processor $cpu% busy"
+    elif [ "$free" -lt 8000 ] || [ "$temp" -gt 80 ] || [ "$gpu" -gt 78 ] || [ "$cpu" -gt 75 ]; then may=keep why="not cool or free enough to start it ($temp °C, $gpu °C, $cpu% busy, $free MB free)"; fi
+}
+first_to_go() { # for the kernel, when memory runs out: 900 is before all others, 0 like any other program
+    local p to=900; playing && to=0
+    for p in $(pgrep -u "$UID" -f '/share/spotify/spotify( |$)'); do [ "$(cat "/proc/$p/oom_score_adj" 2>/dev/null)" = $to ] || echo $to 2>/dev/null > "/proc/$p/oom_score_adj"; done
+}
+begin() { # hidden, without a change of desktop or focus
+    dispatch 'hl.dsp.exec_cmd("spotify-launcher --skip-update", { workspace = "10 silent" })'
+    local p=""; for _ in $(seq 40); do p=$(main_pid) && [ -n "$(window)" ] && break; sleep 0.5; done
+    [ -n "$p" ] || return 1
+    echo "$p" > "$mine"
+    [ "$(window)" = 10 ] || dispatch "hl.dsp.window.move({ workspace = \"10\", follow = false, window = \"$class\" })"
+}
+finish() { # as its own menu does; by force only if it does not listen
+    local p=$1; busctl --user call org.mpris.MediaPlayer2.spotify /org/mpris/MediaPlayer2 org.mpris.MediaPlayer2 Quit > /dev/null 2>&1
+    for _ in $(seq 16); do [ -d "/proc/$p" ] || return; sleep 0.5; done
+    [ "$(main_pid)" = "$p" ] && kill "$p"
+}
+yours() { [ -e "$closed" ] && { rm -f "$mine"; touch "$enough"; }; }          # opened or played again after it was closed: hands off from now on
+watch() {
+    exec 9> "$mine.lock"; flock -w 10 9 || exit 0      # one at a time; one that is just leaving gets a moment
+    local p own used=0 good=0 bad=0 pause=0 now event
+    exec {never}<> <(:)                                                    # waiting on this starts no program that could keep the lock after this has ended
+    exec {plays}< <(exec 9>&-; command -v playerctl > /dev/null && exec playerctl -p spotify --follow status 2>/dev/null)      # a line when it starts or stops playing
+    trap 'kill "$!" 2>/dev/null' EXIT; trap exit TERM INT HUP
+    while :; do
+        if [ -n "$plays" ]; then
+            read -rt "$TICK" -u "$plays" event; case $? in
+                0) [ "$event" = Playing ] && yours; used=$(date +%s); first_to_go; continue ;;      # at once; the rest has time
+                1) exec {plays}<&-; plays="" ;;                            # no playerctl
+            esac
+        else read -rt "$TICK" -u "$never"; fi
+        now=$(date +%s); own=$(cat "$mine" 2>/dev/null); p=$(main_pid)
+        if [ -n "$own" ] && [ "$own" != "$p" ]; then rm -f "$mine"; own=""; touch "$enough"; fi         # you closed it (or the kernel did)
+        if [ -n "$p" ]; then
+            first_to_go
+            [ -n "$own" ] || { touch "$enough"; continue; }                                           # yours: hands off
+            if playing || on_screen; then
+                used=$now
+                yours && continue
+            fi
+            look
+            if [ "$may" = no ]; then bad=$((bad + 1)); else bad=0; fi                                      # two minutes long, so one hot moment does not count
+            if [ "$bad" -ge 4 ] && [ $((now - used)) -ge "$USED_FOR" ] && ! playing; then
+                logger -t spotify-ready "closing the waiting Spotify: $why"
+                rm -f "$mine"; touch "$closed"; finish "$p"; pause=$((now + AGAIN)) bad=0 good=0
+            fi
+        elif [ ! -e "$enough" ] && [ "$now" -ge "$pause" ]; then
+            look
+            if [ "$may" = yes ]; then good=$((good + 1)); else good=0; fi
+            if [ "$good" -ge 4 ]; then good=0 used=0; logger -t spotify-ready "starting Spotify, hidden on desktop 10"; begin || pause=$((now + AGAIN)); fi
+        fi
+    done
+}
+open_it() {
+    local w; w=$(window)
+    if [ -z "$w" ] || [ -n "${1:-}" ]; then spotify-launcher --skip-update "$@" > /dev/null 2>&1 & disown; fi
+    [ -n "$w" ] || return
+    if [ "$(cat "$mine" 2>/dev/null)" = "$(main_pid)" ] && [ "$w" = 10 ]; then                          # it was waiting: bring it here
+        dispatch "hl.dsp.window.move({ workspace = \"$(hyprctl activeworkspace -j | jq -r .id)\", follow = false, window = \"$class\" })"
+    fi
+    yours
+    dispatch "hl.dsp.focus({ window = \"$class\" })"
+}
+case "${1:-}" in
+    open) shift; open_it "$@" ;;
+    watch) watch ;;
+    status) look; case $may in yes) echo "Spotify may wait: $why" ;; keep) echo "A waiting Spotify may stay, a new one is not started: $why" ;; no) echo "Spotify may not wait: $why" ;; esac ;;
+    *) sed -n '2,5s/^# \{0,1\}//p' "$0"; exit 2 ;;
+esac

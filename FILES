@@ -46,6 +46,7 @@
 .local/bin/bar-panels
 .local/bin/session-helpers
 .local/bin/spotify-like
+.local/bin/spotify-ready
 .local/bin/sounds
 .local/share/waybar-island/island.c
 .local/share/waybar-island/bar.c

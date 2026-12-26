@@ -46,7 +46,7 @@ const size_t wbcffi_version = 2;
 #define RING 13.2              // from the middle of the cover to the progress line around it
 #define TEXT_LEFT 40           // where the text begins
 #define TEXT_RIGHT 12          // room left after it
-#define HEART 15               // room for the heart of a song that is in Liked Songs
+#define HEART 20               // room for the heart of a song that is in Liked Songs, beside the controls
 #define CONTROLS 56            // room the controls take while hovering
 #define FADE 16                // width over which text fades out at the edges
 #define GLIDE 0.34             // seconds for one text to replace another
@@ -389,8 +389,8 @@ static void heart(cairo_t *cr, double x, double y, double size) {
     cairo_close_path(cr);
     cairo_fill(cr);
 }
-static double text_room(View *v, double hover) {           // what the heart or the controls leave for the text
-    return v->width - TEXT_LEFT - TEXT_RIGHT - (song.liked ? HEART * (1 - smooth(hover)) : 0) - (CONTROLS - TEXT_RIGHT + 8) * smooth(hover);
+static double text_room(View *v, double hover) {           // what the controls and the heart leave for the text
+    return v->width - TEXT_LEFT - TEXT_RIGHT - (CONTROLS - TEXT_RIGHT + 8 + (song.liked ? HEART : 0)) * smooth(hover);
 }
 static double control_x(int which, double right) { return right - 14 - (ON_NEXT - which) * 25; }
 
@@ -474,12 +474,7 @@ static gboolean draw(GtkWidget *area, cairo_t *cr, gpointer data) {
         draw_text(cr, v, &v->now, left, room, cy + 11 * (1 - glide), glide * strength, now, v->now.lyric ? sung : front, &moving);
     }
 
-    if (song.liked && v->hover < 0.99) {
-        paint(cr, colour(v, "loved", "#ff6b81"), (1 - smooth(v->hover)) * strength);
-        heart(cr, x + w - TEXT_RIGHT - 4.5, cy + 0.5, 9);
-    }
-
-    // The controls
+    // The controls, and the heart of a liked song: only under the pointer
     if (v->hover > 0.01) {
         double slide = 10 * (1 - smooth(v->hover));
         cairo_push_group(cr);
@@ -489,6 +484,7 @@ static gboolean draw(GtkWidget *area, cairo_t *cr, gpointer data) {
             paint(cr, v->over == b ? mix(front, accent, 0.25) : front, v->over == b ? 1 : 0.82);
             skip(cr, bx, cy, 8, b == ON_NEXT ? 1 : -1);
         }
+        if (song.liked) { paint(cr, colour(v, "loved", "#ff6b81"), 1); heart(cr, control_x(ON_PREVIOUS, x + w) + slide - 23, cy + 0.5, 9); }
         cairo_pop_group_to_source(cr);
         cairo_paint_with_alpha(cr, smooth(v->hover));
     }
@@ -555,7 +551,7 @@ static int text_need(View *v) {                            // room for the title
     g_object_unref(l);
     g_free(title);
     v->measured = song.version;
-    return v->need = TEXT_LEFT + widest + 6 + HEART + TEXT_RIGHT;
+    return v->need = TEXT_LEFT + widest + 6 + TEXT_RIGHT;
 }
 
 static void ask_room(View *v) {                            // sizes change in one step, never on every frame (Waybar #4998); only the drawing glides

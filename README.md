@@ -47,6 +47,9 @@ Covers, lyrics and song details are read from this computer first: earlier resul
 `~/Music`. Only what is missing is fetched from the internet, once. Liking a song needs your own Spotify developer app; run
 `spotify-like connect`.
 
+Spotify takes about a minute to start, so `spotify-ready` keeps it waiting on desktop 10. It does this only on mains power in
+performance mode, and closes it when the computer gets hot or short of memory, but never while it plays.
+
 The Claude and OpenAI percentages come from a script called `ai-usage`, which is not in this repo.
 
 ## Network modes
