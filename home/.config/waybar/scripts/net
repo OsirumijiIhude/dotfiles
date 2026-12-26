@@ -37,8 +37,8 @@ while :; do
     n=$(( ${#down} + ${#up} ))                         # the width follows a burst at once, but shrinks only after a calm minute
     (( n > most )) && most=$n
     if (( n >= long )); then long=$n most=0 calm=0; elif (( ++calm > 30 )); then long=$most most=0 calm=0; fi
-    printf '{"text": "%s<span alpha=\\"70%%\\">↓ %s  ↑ %s</span>  %s%s", "class": ["on", "%s"], "tooltip": "%sDown %s, up %s (bytes a second)%s\\nClick for Wi-Fi, Bluetooth, safe mode, game modes, ping and data used"}\n' \
-        "${wide:0:$(( long - n ))}" "$down" "$up" "$icon" "$extra" "$class" "${quality:+Wi-Fi signal $quality%\\n}" "$down" "$up" "${tip:+\\n$tip}" || exit 0
+    printf '{"text": "%s%s  <span alpha=\\"70%%\\">↓ %s  ↑ %s</span>%s", "class": ["on", "%s"], "tooltip": "%sDown %s, up %s (bytes a second)%s\\nClick for Wi-Fi, Bluetooth, safe mode, game modes, ping and data used"}\n' \
+        "$icon" "$extra" "$down" "$up" "${wide:0:$(( long - n ))}" "$class" "${quality:+Wi-Fi signal $quality%\\n}" "$down" "$up" "${tip:+\\n$tip}" || exit 0
     rx0=$rx tx0=$tx
     read -rt 2 -u "$never"
 done

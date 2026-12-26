@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Puts my configs in place on a machine with HyDE installed: links each file listed in FILES from
+# Puts my configs in place: links each file listed in FILES from
 # this repo into $HOME, so later edits land in the repo (then ./sync is only needed for new files).
 # Anything already there is moved aside first, to <name>.before-dotfiles. Run: ./install
 set -euo pipefail

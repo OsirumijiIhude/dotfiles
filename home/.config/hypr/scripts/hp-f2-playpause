@@ -9,6 +9,6 @@ journalctl -k -f -n 0 -o cat 2>/dev/null | while IFS= read -r line; do
     case "$line" in *"hp_wmi: Unknown event_id - 20 - 0x14fa"*)
         # held down, the key repeats this line about every 0.2-0.4 s (seen 9 Dec): only the first line of a burst counts
         now=$(date +%s%3N); gap=$(( now - last )); last=$now; [ "$gap" -lt 700 ] && continue
-        playerctl play-pause; echo "$(date '+%F %T') F2 -> play/pause" >> "${XDG_STATE_HOME:-$HOME/.local/state}/hp-f2-playpause.log" ;;
+        waybar-island do toggle; echo "$(date '+%F %T') F2 -> play/pause" >> "${XDG_STATE_HOME:-$HOME/.local/state}/hp-f2-playpause.log" ;;
     esac
 done

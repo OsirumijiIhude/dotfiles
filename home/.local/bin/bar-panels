@@ -650,7 +650,7 @@ class Music(Panel):
             return {}
 
     def ready(self):
-        return bool(self.state().get("on"))
+        s = self.state(); return bool(s.get("on") and s.get("player"))      # without one there is nothing to tell yet
 
     def refresh(self):
         s = self.state()

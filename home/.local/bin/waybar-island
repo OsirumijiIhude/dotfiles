@@ -6,17 +6,32 @@ and reads one line of JSON from it whenever something changes: the song, its cov
 position, and the lyrics with their timings. It writes back what you click. Nothing is polled: players announce their
 changes on the message bus.
 
-Everything is looked for on this laptop first. Covers, lyrics and details of Spotify's songs are in Spotify's own page cache
-(only read, never changed). Lyrics are also in the .lrc files next to the songs in ~/Music (see ~/.local/bin/music-lyrics).
-What is not there comes from the internet once and is kept in ~/.cache/waybar-island. If the connection fails it is tried again.
+Everything is looked for on this laptop first: in what was found before (~/.cache/waybar-island), in the Spotify app's own cache and
+downloads (only read, never changed), and in ~/Music: the .lrc files (see ~/.local/bin/music-lyrics), and covers and tags, through mpd.
+Only what is in none of them comes from the internet, once, and is kept. Each such request is noted in ~/.local/state/waybar-island/online.log.
 Only lyrics with real timings are used.
 
 ~/.config/waybar-island/blocked.json lists artists and songs that must never play: they are skipped as soon as they start.
 
     waybar-island feed     for the widget
     waybar-island plain    title and artist as text for Waybar, only if the widget is not built or was switched off
-    waybar-island do ACTION    toggle, next, previous, focus, or seek SECONDS, on the player the island shows
+    waybar-island do ACTION    toggle, next, previous, focus, or seek SECONDS, on the player the island shows (also for the media keys)
+
+The island is always there. When nothing is loaded it shows the last song, and "toggle" goes on with Spotify or ~/Music, whichever
+was used last, and starts it if need be.
 """
+
+import os
+import sys
+
+if len(sys.argv) > 2 and sys.argv[1] == "do":                      # a media key: hand it to the running feed at once
+    import socket
+    try:
+        with socket.socket(socket.AF_UNIX) as s:
+            s.settimeout(1); s.connect(os.environ["XDG_RUNTIME_DIR"] + "/waybar-island.sock"); s.sendall((" ".join(sys.argv[2:]) + "\n").encode())
+        sys.exit()
+    except (OSError, KeyError):
+        pass                                                       # the bar is not running: see do()
 
 import colorsys
 import compression.zstd
@@ -24,11 +39,11 @@ import gzip
 import hashlib
 import io
 import json
-import os
 import re
+import shutil
+import socket
 import struct
 import subprocess
-import sys
 import threading
 import time
 import urllib.error
@@ -52,18 +67,97 @@ LIKED = HOME / ".local/share/spotify-like/liked.json"             # kept by spot
 DOWNLOADS = HOME / ".cache/spotify"                               # Storage and Data: songs and covers of the Spotify app
 WIDGET = HOME / ".local/lib/waybar/island.so"
 
-PAUSED_FOR = 180           # seconds a paused song stays on the bar
+STATE = HOME / ".local/state/waybar-island"
+LAST = STATE / "last.json"                                        # the last song of Spotify or ~/Music
+APPS = ("spotify", "mpd")  # players for music only: they stay on the bar while nothing plays, a browser does not
+
+PAUSED_FOR = 180           # seconds until a paused song makes room: the island gets short, a browser's leaves
 JUMP = 1.2                 # a position further off than this is a real jump, not a late report
 EARLY = 0.2                # lyrics come this much early: it feels right on time
 
 NAME, PATH, PLAYER = "org.mpris.MediaPlayer2", "/org/mpris/MediaPlayer2", "org.mpris.MediaPlayer2.Player"
 
 
-RETRY = (0, 3, 10, 30, 90, 300)      # seconds before each try: the connection may be slow, or not there yet
+RETRY = (0, 3, 6, 15, 30, 90, 300)      # seconds before each try: the connection may be slow, or not there yet
+PATIENT = 2                # tries that look only on this laptop, for things that the Spotify app is just fetching itself
 
 
 class Offline(Exception):
     """Could not be asked now; worth trying again."""
+
+
+def online(what, url):
+    """Note that something is asked for on the internet."""
+    try:
+        STATE.mkdir(parents=True, exist_ok=True)
+        log = STATE / "online.log"
+        if log.exists() and log.stat().st_size > 200_000:
+            os.replace(log, log.with_suffix(".log.old"))
+        with log.open("a") as f:
+            f.write(f"{time.strftime('%F %T')} {what} {url[:200]}\n")
+    except OSError:
+        pass
+
+
+# ---------- The songs in ~/Music, through mpd ----------
+
+def mpd(*commands):
+    """The answers to these commands, each as [(key, value), ...]. ConnectionError if mpd is not there or says no."""
+    try:
+        port = int(re.search(r'^\s*port\s+"(\d+)"', (HOME / ".config/mpd/mpd.conf").read_text(), re.M)[1])
+    except (OSError, TypeError):
+        port = 6600
+    answers = []
+    with socket.create_connection(("127.0.0.1", port), 5) as s, s.makefile("rw", encoding="utf-8", errors="replace") as f:
+        f.readline()
+        for c in commands:
+            f.write(c + "\n"); f.flush(); got = []
+            for line in f:
+                if line.startswith("OK"):
+                    break
+                if line.startswith("ACK"):
+                    raise ConnectionError(line.strip())
+                got.append(tuple(line.rstrip("\n").split(": ", 1)))
+            answers.append(got)
+    return answers
+
+
+def quote(words):
+    return '"' + words.replace("\\", "\\\\").replace('"', '\\"') + '"'
+
+
+def own_song(meta):
+    """This song in ~/Music, as its tags and its file, or None. Title and artist must be the same, and the length within 3 seconds."""
+    title, artists = str(meta.get("xesam:title", "")), [clean_artist(a) for a in meta.get("xesam:artist") or []]
+    length, name = meta.get("mpris:length", 0) / 1e6, plain(title)
+    if not name or not artists:
+        return None
+    try:
+        within = name.replace("\\", "\\\\").replace("'", "\\'")
+        rows = mpd(f"search {quote(f"(title contains '{within}')")}")[0]
+    except (OSError, ValueError):
+        return None
+    songs = []
+    for row in rows:
+        if row[0] == "file":
+            songs.append({"file": row[1], "Artist": []})
+        elif songs and len(row) == 2:
+            songs[-1]["Artist"].append(row[1]) if row[0] == "Artist" else songs[-1].setdefault(row[0], row[1])
+    mine = {plain(a) for a in artists}
+    for s in songs:
+        theirs = {plain(a) for whole in s["Artist"] for a in [whole, *re.split(r",|;|&| feat\.? | ft\.? | x ", whole)]}
+        if plain(s.get("Title", "")) == name and mine & theirs and (not length or abs(float(s.get("duration", 0)) - length) <= 3):
+            return s
+    return None
+
+
+def own_cover(meta):
+    song = own_song(meta)
+    try:
+        return song and subprocess.run(["ffmpeg", "-v", "error", "-i", MUSIC / song["file"], "-an", "-c:v", "copy", "-frames:v", "1", "-f", "image2pipe", "-"],
+                                       stdin=subprocess.DEVNULL, capture_output=True, timeout=20).stdout or None
+    except (OSError, subprocess.TimeoutExpired):
+        return None
 
 
 # ---------- What Spotify keeps on this laptop ----------
@@ -197,7 +291,7 @@ def clean_artist(artist):
     return artist.removesuffix(" - Topic").strip()
 
 
-def art_file(url):
+def art_file(url, meta, patient=False):
     """A local copy of the artwork, or None if there is none. Web artwork is kept in ~/.cache."""
     if not url:
         return None
@@ -212,8 +306,11 @@ def art_file(url):
             album = re.fullmatch(r"https://i\.scdn\.co/image/ab67616d0000\w{4}(\w{24})", url)
             for kind in ("b273", "aa54", "1e02", "e1a3") if album else ():      # the same cover, 640 or 300 pixels wide
                 data = data or from_spotify(f"https://i.scdn.co/image/ab67616d0000{kind}{album[1]}")
-            data = data or downloaded_cover(url)
+            data = data or downloaded_cover(url) or own_cover(meta)
+            if not data and album and patient:
+                raise Offline
             if not data:
+                online("cover", url)
                 try:
                     request = urllib.request.Request(url, headers={"User-Agent": "waybar-island"})
                     with urllib.request.urlopen(request, timeout=20) as response:
@@ -342,6 +439,7 @@ def online_lyrics(artist, title, length, saved):
     if none.exists() and time.time() - none.stat().st_mtime < 7 * 24 * 3600:
         return None
     def ask(what, **query):
+        online("lyrics", f"{artist}, {title}")
         request = urllib.request.Request(f"https://lrclib.net/api/{what}?" + urllib.parse.urlencode(query),
                                          headers={"User-Agent": "waybar-island (personal script)"})
         try:
@@ -366,7 +464,7 @@ def online_lyrics(artist, title, length, saved):
 
 # ---------- Details ----------
 
-def details_of(meta):
+def details_of(meta, patient=False):
     """Every artist, release date, label and so on. Spotify tells the desktop only the first artist; the rest is in its own cache,
     or else on the song's public page (4 KB, no login)."""
     known = {"artists": [clean_artist(a) for a in meta.get("xesam:artist") or []], "year": (re.match(r"\d{4}", str(meta.get("xesam:contentCreated", ""))) or [None])[0],
@@ -394,6 +492,14 @@ def details_of(meta):
                      label=song["album"].get("label"), popularity=song.get("popularity", known.get("popularity")), languages=song.get("language_of_performance") or [],
                      isrc=next((i["id"] for i in song.get("external_id", []) if i.get("type") == "isrc"), None))
     except (TypeError, ValueError, KeyError):
+        own = own_song(meta)
+        date = own and (own.get("OriginalDate") or own.get("Date") or "")
+        if date:                                             # it is in ~/Music as well: its tags say enough
+            known.update(artists=own["Artist"] or known["artists"], year=date[:4], released=date, label=own.get("Label"))
+            return known
+        if patient:
+            raise Offline
+        online("details", track)
         try:
             request = urllib.request.Request(f"https://open.spotify.com/embed/track/{track}", headers={"User-Agent": "Mozilla/5.0"})
             with urllib.request.urlopen(request, timeout=20) as response:
@@ -450,6 +556,11 @@ class Feed:
         self.hide = 0
         self.guard = False       # only the bar's own feed skips blocked songs
         self.skips, self.skipped = [], None
+        self.pressed, self.starting = 0, 0
+        try:
+            self.before = json.loads(LAST.read_text())
+        except (OSError, ValueError):
+            self.before = {}      # the last song of a music app: shown while nothing is loaded
         self.liked = {}          # Spotify songs: is it in Liked Songs? What was last known, until Spotify answers
         self.loop = GLib.MainLoop()
         self.bus = Gio.bus_get_sync(Gio.BusType.SESSION)
@@ -475,7 +586,7 @@ class Feed:
         if name.endswith(".playerctld"):                     # only repeats what the real players say
             return
         if new:
-            self.players[name] = {"status": "Stopped", "meta": {}, "active": 0, "owner": new}
+            self.players[name] = {"status": "Stopped", "meta": {}, "active": 0, "owner": new, "came": time.monotonic()}
             self.ask(name)
         else:
             self.players.pop(name, None)
@@ -507,13 +618,18 @@ class Feed:
         self.call(name, "org.freedesktop.DBus.Properties", "GetAll", GLib.Variant("(s)", (PLAYER,)), then)
 
     def pick(self):
-        """The player that started most recently; if none plays, the one paused most recently. An idle browser tab never wins."""
+        """The player that started most recently; if none plays, the one paused most recently. A browser that has been idle for a while
+        never wins, a music app always may."""
         now = time.monotonic()
-        def usable(p):
+        def usable(n, p):
             return p["meta"].get("xesam:title", "").strip() and (
-                p["status"] == "Playing" or p["status"] == "Paused" and p["active"] and now - p["active"] < PAUSED_FOR)
-        found = [(p["status"] == "Playing", p["active"], n) for n, p in self.players.items() if usable(p)]
+                p["status"] == "Playing" or self.kind(n) in APPS or p["status"] == "Paused" and p["active"] and now - p["active"] < PAUSED_FOR)
+        found = [(p["status"] == "Playing", p["active"], n) for n, p in self.players.items() if usable(n, p)]
         return max(found)[2] if found else None
+
+    @staticmethod
+    def kind(name):
+        return name[len(NAME) + 1:].split(".")[0]
 
     # -- the song's clock --
 
@@ -554,12 +670,16 @@ class Feed:
         name = self.shown = self.pick()
         if not name:
             self.song, self.extra, self.start = None, {}, None
-            return self.tell({"on": False})
+            waiting = {"artist": "Starting Spotify…"} if self.starting else {}
+            return self.tell({"title": "Play music", "artist": "", "start": 0, "position": 0, "length": 0, **self.before, "on": True, "playing": False, "idle": True, **waiting})
         player, song = self.players[name], self.key(name)
         meta, playing = player["meta"], player["status"] == "Playing"
-        if not playing:                                      # leave the bar when it has been paused for long enough
-            left = player["active"] + PAUSED_FOR - time.monotonic()
-            self.hide = GLib.timeout_add(int(max(left, 0) * 1000) + 100, self.time_is_up)
+        left = player["active"] + PAUSED_FOR - time.monotonic()
+        idle = not playing and left <= 0
+        if not playing and not idle:                         # make room when it has been paused for long enough
+            self.hide = GLib.timeout_add(int(left * 1000) + 100, self.time_is_up)
+        if playing:
+            self.starting = 0
         length = meta.get("mpris:length", 0) / 1e6
         if song != self.song:
             self.song, self.extra, self.skipped = song, {}, None
@@ -574,11 +694,21 @@ class Feed:
         if self.start is None:
             self.start = time.monotonic()
         self.keep_out(name, song)
-        self.tell({"on": True, "playing": playing, "title": song[1], "artist": clean_artist(song[2]),
+        state = {"on": True, "playing": playing, "idle": idle, "player": self.kind(name), "title": song[1], "artist": clean_artist(song[2]),
                    "album": str(meta.get("xesam:album", "")).strip(), "length": round(length, 1),
                    "start": round(self.start, 2), "position": round(self.position, 2),
                    "cover": self.extra.get("cover"), "accent": self.extra.get("accent"), "lyrics": self.extra.get("lyrics", []), "track": track_id(meta),
-                   "liked": self.liked.get(track_id(meta)), **self.extra.get("details", {})})
+                   "liked": self.liked.get(track_id(meta)), **self.extra.get("details", {})}
+        self.tell(state)
+        if self.guard and self.kind(name) in APPS:
+            same = lambda s: {k: v for k, v in s.items() if k not in ("start", "position", "playing", "idle")}
+            if same(state) != same(self.before):
+                self.before = {**state, "start": 0, "position": 0}
+                try:
+                    STATE.mkdir(parents=True, exist_ok=True)
+                    LAST.with_suffix(".new").write_text(json.dumps(self.before, ensure_ascii=False)); os.replace(LAST.with_suffix(".new"), LAST)
+                except OSError:
+                    pass
 
     def time_is_up(self):
         self.hide = 0
@@ -600,12 +730,12 @@ class Feed:
 
     def keep_trying(self, song, job):
         """Run a job in this thread, again after a while when the connection failed, as long as the song is on."""
-        for wait in RETRY:
+        for n, wait in enumerate(RETRY):
             time.sleep(wait)
             if song != self.song or song[0] not in self.players:
                 return
             try:
-                return job()
+                return job(n < PATIENT)
             except Offline:
                 pass
             except Exception as e:                           # one odd song must not leave the others without
@@ -613,20 +743,20 @@ class Feed:
                 return
 
     def find_art(self, song, url):
-        def job():
-            path = art_file(url)
+        def job(patient):
+            path = art_file(url, self.players[song[0]]["meta"], patient)
             cover = cover_from(path) if path else None
             self.found(song, url=url, cover=str(cover) if cover else None, accent=accent_from(cover) if cover else None)
         self.keep_trying(song, job)
 
     def find_details(self, song):
-        def job():
-            self.found(song, details=details_of(self.players[song[0]]["meta"]))
+        def job(patient):
+            self.found(song, details=details_of(self.players[song[0]]["meta"], patient))
         self.keep_trying(song, job)
 
     def find_lyrics(self, song, length):
         artist, title = clean_artist(song[2]), song[1]
-        def job():
+        def job(patient):
             meta = self.players[song[0]]["meta"]
             saved, track = kept_lyrics(artist, title, length), track_id(meta)
             text = local_lyrics(artist, title, length)
@@ -649,13 +779,23 @@ class Feed:
             self.liked = {}
 
     def ask_liked(self, song, track):
-        """Ask as soon as a song starts, so the heart is right before anyone looks. The answer comes through the file LIKED."""
+        """Ask as soon as a song starts, so the heart is right before anyone looks. The answer comes through the file LIKED. What is known
+        is asked again once a day, since a song can be liked on another device."""
+        asked = CACHE / "liked-asked.json"
+        try:
+            when = json.loads(asked.read_text())
+        except (OSError, ValueError):
+            when = {}
+        if track in self.liked and time.time() - when.get(track, 0) < 24 * 3600:
+            return
         for wait in RETRY:
             time.sleep(wait)
             if song != self.song or not LIKED.with_name("login.json").exists():
                 return
             try:
                 if subprocess.run(["spotify-like", "has", track], stdin=subprocess.DEVNULL, capture_output=True, timeout=60).returncode in (0, 2):
+                    when[track] = time.time(); CACHE.mkdir(parents=True, exist_ok=True)
+                    asked.write_text(json.dumps({t: at for t, at in when.items() if time.time() - at < 24 * 3600}))
                     return
             except (OSError, subprocess.TimeoutExpired):
                 pass
@@ -685,15 +825,76 @@ class Feed:
 
     def act(self, words):
         name = self.shown or self.pick()
-        if not name or not words:
+        if not words:
             return
-        methods = {"toggle": "PlayPause", "next": "Next", "previous": "Previous"}
+        if not name:
+            if words[0] == "focus":
+                focus(f"{NAME}.{self.before.get('player', 'mpd')}")
+            elif words[0] != "seek":
+                self.begin()
+            return
+        if words[0] == "toggle":
+            return self.toggle(name)
+        methods = {"next": "Next", "previous": "Previous"}
         if words[0] in methods:
             self.call(name, PLAYER, methods[words[0]], None)
         elif words[0] == "seek" and len(words) > 1:
             self.call(name, PLAYER, "Seek", GLib.Variant("(x)", (int(float(words[1]) * 1e6),)), lambda a: self.check_clock())
         elif words[0] == "focus":
             focus(name)
+
+    def toggle(self, name):
+        """Play or pause. A player that has not moved a second and a half later is told once more, in so many words."""
+        p = self.players[name]; playing, active = p["status"] == "Playing", p["active"]
+        spotify = self.players.get(f"{NAME}.spotify")        # just opened: it says nothing about songs until it has played one
+        if not playing and spotify and not spotify["meta"].get("xesam:title") and spotify["came"] > active:
+            return self.begin()
+        if p["status"] == "Stopped" and self.kind(name) == "mpd":
+            return self.begin()
+        self.pressed += 1; press = self.pressed
+        self.call(name, PLAYER, "PlayPause", None)
+        def sure():
+            if press == self.pressed and self.players.get(name) is p and p["active"] == active:
+                self.call(name, PLAYER, "Pause" if playing else "Play", None)
+            return False
+        GLib.timeout_add(1500, sure)
+
+    def begin(self):
+        """Nothing is loaded: go on with the music app that was used last, and start it if need be."""
+        there = f"{NAME}.spotify" in self.players
+        if there or self.before.get("player", "spotify") == "spotify" and shutil.which("spotify-launcher"):
+            if self.starting:
+                return
+            self.starting = time.monotonic(); self.update()
+            if not there:                                    # out of the way; a click on the song's name goes to its window
+                subprocess.Popen(["hyprctl", "dispatch", 'hl.dsp.exec_cmd("spotify-launcher --skip-update", { workspace = "10 silent" })'], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            def play():
+                spotify = self.players.get(f"{NAME}.spotify")
+                if spotify and spotify["status"] == "Playing" or not self.starting or time.monotonic() - self.starting > 60:
+                    self.starting = 0; self.update()
+                    return False
+                if spotify:
+                    self.call(f"{NAME}.spotify", PLAYER, "Play", None)
+                return True
+            if play():
+                GLib.timeout_add(1500, play)
+        else:
+            threading.Thread(target=play_own, args=(self.before.get("title", ""),), daemon=True).start()
+
+
+def play_own(title):
+    """Play ~/Music: what mpd has in its queue, or everything, mixed, beginning with this song if it is one of them."""
+    try:
+        status = dict(mpd("status")[0])
+        if status.get("playlistlength") == "0":
+            mpd('add ""', "random 1")
+            found = dict(mpd(f"playlistfind title {quote(title)}")[0]) if title else {}
+            mpd(f"playid {found['Id']}" if "Id" in found else "play")
+        else:
+            mpd("play")
+    except (OSError, ValueError) as e:
+        print(f"waybar-island: mpd: {e}", file=sys.stderr)
+        subprocess.Popen(["notify-send", "-a", "Music", "Could not play", "There is no music in ~/Music, or mpd is not running"], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
 
 none_call = Gio.DBusCallFlags.NONE
@@ -709,6 +910,8 @@ def focus(name):
     if kind == "mpd":
         there = any(c.get("title") == "rmpc" for c in json.loads(ask("clients", "-j") or "[]"))
         ask("dispatch", 'hl.dsp.focus({ window = "title:^(rmpc)$" })' if there else 'hl.dsp.exec_cmd("kitty --title rmpc rmpc")')
+    elif kind == "spotify" and not any((c.get("class") or "").lower() == "spotify" for c in json.loads(ask("clients", "-j") or "[]")):
+        ask("dispatch", 'hl.dsp.exec_cmd("spotify-launcher --skip-update")')
     elif kind in windows:
         ask("dispatch", 'hl.dsp.focus({ window = "%s" })' % windows[kind])
 
@@ -730,14 +933,30 @@ def feed():
     likes = Gio.File.new_for_path(str(LIKED)).monitor_file(Gio.FileMonitorFlags.WATCH_MOVES, None)
     likes.connect("changed", lambda *_: (it.read_liked(), it.update()))
     it.update()
+    rest = b""
     def typed(channel, condition):
-        line = sys.stdin.readline()
-        if not line:                                         # the bar is gone
+        nonlocal rest
+        got = os.read(0, 4096)                               # not readline(): when two clicks come at once it keeps the second to itself
+        if not got:                                          # the bar is gone
             it.loop.quit()
             return False
-        it.act(line.split())
+        *lines, rest = (rest + got).split(b"\n")
+        for line in lines:
+            it.act(line.decode(errors="replace").split())
         return True
-    GLib.io_add_watch(sys.stdin, GLib.PRIORITY_DEFAULT, GLib.IO_IN | GLib.IO_HUP, typed)
+    GLib.io_add_watch(0, GLib.PRIORITY_DEFAULT, GLib.IO_IN | GLib.IO_HUP, typed)
+    door = shared.with_suffix(".sock"); door.unlink(missing_ok=True)      # for the media keys, see "do"
+    keys = socket.socket(socket.AF_UNIX); keys.bind(str(door)); keys.listen(8)
+    def pressed(channel, condition):
+        link, _ = keys.accept()
+        with link:
+            link.settimeout(0.5)
+            try:
+                it.act(link.recv(200).decode(errors="replace").split())
+            except OSError:
+                pass
+        return True
+    GLib.io_add_watch(keys.fileno(), GLib.PRIORITY_DEFAULT, GLib.IO_IN, pressed)
     it.loop.run()
 
 
@@ -753,7 +972,7 @@ def as_text():
 def do(words):
     it = Feed(lambda state: None)
     GLib.timeout_add(250, lambda: it.act(words))
-    GLib.timeout_add(700, it.loop.quit)
+    GLib.timeout_add(3000, it.loop.quit)
     it.loop.run()
 
 

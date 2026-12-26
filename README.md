@@ -1,64 +1,63 @@
 # dotfiles
 
-My Arch Linux desktop: Hyprland (0.57 or later, native Lua config), waybar, rofi, kitty, dunst, hyprlock.
-No framework underneath; everything the desktop does is in the files listed in `FILES`.
+My Arch Linux desktop: Hyprland, Waybar, rofi, kitty and dunst.
 
-## Layout
+![The bar](screenshots/bar-dark.png)
+![The bar in light mode, Latte palette](screenshots/bar-light.png)
 
-- `home/.config/hypr/hyprland.lua` sets a few shared names, binds three safety keys and loads the parts in `conf/`.
-  Each part loads on its own, so a mistake in one shows a notification and the rest still works.
-- `conf/`: `env` `monitors` `input` `look` `rules` `binds` `extras` `autostart`.
-- `scripts/`: small helpers the key bindings call. `scripts/check` checks the config (Hyprland's parser, failed parts,
-  keys bound twice) without touching the running session. Run it before reloading.
-- `.local/bin`: wallpaper rotation (`wall-random`, `bread-*`), privacy tools, quotes, and the bar's own helpers:
-  `waybar-island` (what is playing), `waybar-watch` (reloads the bar when it stops repainting, Waybar #4998).
-- `.local/share/game-mode`, `.local/share/hotspot`: the network modes and the hotspot below.
+| Music | Screen | Sound |
+| --- | --- | --- |
+| ![Music panel](screenshots/music.png) | ![Screen panel](screenshots/screen.png) | ![Sound panel](screenshots/sound.png) |
+
+## Install
+
+Needs Hyprland 0.57 or later. The config is written in Lua.
+
+    git clone https://github.com/OsirumijiIhude/dotfiles
+    cd dotfiles
+    ./install
+
+`./install` links the files into your home folder. Files that are already there are renamed to `*.before-dotfiles`.
+
+`hyprland hyprlock hypridle waybar rofi rofi-emoji rofi-calc kitty dunst awww cliphist wl-clipboard grim slurp
+satty hyprpicker wf-recorder tesseract tesseract-data-eng tesseract-data-deu brightnessctl playerctl
+power-profiles-daemon imagemagick jq dnsmasq nftables curl gtk3 gtk-layer-shell python-gobject json-glib ffmpeg qrencode python-pillow
+ocean-sound-theme dolphin breeze plasma-integration`. To build the bar's native parts: `gcc pkgconf`.
+
+The network modes and the hotspot run as system services. Install them once if you want them:
+
+    sudo bash ~/.local/share/game-mode/install.sh
+    sudo bash ~/.local/share/hotspot/install.sh
+
+Add `remove` to either command to uninstall it.
 
 ## The bar
 
-Waybar with two small native parts, `.local/share/waybar-island/{island,bar}.c` (`waybar-start` builds them when they changed),
-and panels under it, `bar-panels`. `session-helpers` keeps the background programs running.
+- Processor, graphics and memory, with a graph of the last hour behind each. Readings are kept for 30 days in `~/.local/share/bar-stats`.
+- Wi-Fi: click for networks, Bluetooth, hotspot, network modes, ping and data used.
+- Sound: hover for volume, microphone, output and alert sounds.
+- Bell: click for recent notifications.
+- Screen: hover for brightness, and light or dark mode. Light mode has four palettes.
+- Workspaces: the first one, the current one and the last one. Click the outer two to go back or forward.
+- Music: click the cover to play or pause, scroll to seek, hover for details and lyrics. The last song stays on the bar, so you can
+  always start it again.
+- Battery: hover for power modes.
 
-- **Left**: the machine, the connection, the time. **Middle**: three workspace slots that never move. **Right**: the song, the session.
-- **Graphs** behind processor, graphics and memory: the last hour. Every minute is kept for 30 days in `~/.local/share/bar-stats`.
-- **Song panel** (hover): cover, lyrics, album, release date, track, label. Read from the Spotify app's own cache and downloads first, then
-  `~/Music`, then the internet. The heart needs your own app on developer.spotify.com, and connects with `spotify-like connect`.
-  Blocked songs and artists are skipped as soon as they start; the list is `~/.config/waybar-island/blocked.json`.
-- **Wi-Fi panel** (click): networks, hotspot, Bluetooth, safe mode, game modes, ping, data used.
-- **Sound panel** (hover): volume, microphone, output and the alert sounds: silent, soft (KDE's Ocean) or Minecraft. The last
-  set is made from the game installed on the machine; its sounds are not in this repo.
-- **Screen panel** (hover): brightness, and light or dark for the whole desktop, by the clock or fixed (`hypr/scripts/theme`). The light look has four palettes: Nord, Rosé Pine Dawn, Tokyo Night Day and Catppuccin Latte.
-- **Bell** (click): the latest notifications. Every notification leaves by itself, and those of web pages go only here. A click goes to the program. **Battery** (hover): power modes.
-- The Claude and OpenAI percentages need a script called `ai-usage`, which is not in this repo.
-- The icons are [Lucide](https://lucide.dev) in a small font, built by `.local/share/bar-icons/build.py`.
+Covers, lyrics and song details are read from this computer first: earlier results, the Spotify app's cache and downloads, and
+`~/Music`. Only what is missing is fetched from the internet, once. Liking a song needs your own Spotify developer app; run
+`spotify-like connect`.
 
-## Hotspot
-
-Shares the internet while the laptop stays on Wi-Fi, on the same channel, if the card can do both. It switches itself off when
-the Wi-Fi connection drops right after it was started. Name and password are in the Wi-Fi panel. Install its system half once:
-
-    sudo bash ~/.local/share/hotspot/install.sh             # add "remove" to take it out
-
-While it is on, the panel lists the connected devices by name. You can rename one, kick it (out until the hotspot is switched off) or
-block it for good. Phones may come back under a made-up new address, so changing the password is the sure way to keep someone out.
+The Claude and OpenAI percentages come from a script called `ai-usage`, which is not in this repo.
 
 ## Network modes
 
-In the Wi-Fi panel on the bar. Safe mode puts a lock on the Wi-Fi sign; a game mode shows its own icon beside it.
+- **Safe mode** blocks ads, trackers, adult sites and scams, using the [HaGeZi lists](https://github.com/hagezi/dns-blocklists).
+- **Game mode** lets only Chess.com, Lichess or one app use the internet, until you turn it off. Coding agents listed in
+  `~/.local/share/game-mode/src/etc/agents.conf` stay connected.
+- **Hotspot** shares the connection while the laptop stays on Wi-Fi, if the card supports it. You can rename, kick or block the devices
+  on it. A phone can get around a block by changing its address, so change the password to keep someone out.
 
-- **Safe mode** (green): blocks ads, trackers, adult and scam sites in every app, with a local DNS filter and the
-  [HaGeZi lists](https://github.com/hagezi/dns-blocklists). The panel can unblock a site and show what was blocked.
-- **Game modes** (amber): only Chess.com, only Lichess, or only one app you pick may use the internet. Coding agents named
-  in `src/etc/agents.conf` stay connected. It stays on until you end it (or restart).
-
-Each mode is a systemd service whose firewall and DNS changes sit in one nftables table, removed however the service ends.
-They need a system half, installed once (and again after changing anything in `src/`):
-
-    sudo bash ~/.local/share/game-mode/install.sh           # add "remove" to take it out
-
-It lets your user start and stop just these services without a password. `game-mode --help` lists the commands.
-
-## Keys worth knowing
+## Keys
 
 | Key | Does |
 | --- | --- |
@@ -70,20 +69,18 @@ It lets your user start and stop just these services without a password. `game-m
 | Super + Shift + R, Super + Alt + R | Record an area / this monitor (again to stop) |
 | Super + Shift + O | Copy text from an area of the screen |
 
-## Use
+## Files
 
-`./sync` copies the tracked files from this machine into the repo. `./install` links them into `$HOME` on a new
-machine (existing files are kept as `*.before-dotfiles`).
+- `home/`: the files themselves, laid out as in the home folder. `FILES` lists them.
+- `home/.config/hypr/conf/`: the Hyprland config in parts. If one has a mistake, the others still load.
+- `home/.config/hypr/scripts/check`: checks the config before you reload it.
+- `home/.local/share/waybar-island/`: the parts of the bar written in C. They are built when the bar starts.
+- `home/.local/bin/bar-panels`: the panels under the bar.
+- `sync`: copies the files from this computer into the repo.
 
-Packages: `hyprland hyprlock hypridle waybar rofi rofi-emoji rofi-calc kitty dunst awww cliphist wl-clipboard grim slurp
-satty hyprpicker wf-recorder tesseract tesseract-data-eng tesseract-data-deu brightnessctl playerctl
-power-profiles-daemon imagemagick jq dnsmasq nftables curl gtk3 gtk-layer-shell python-gobject json-glib ffmpeg qrencode
-ocean-sound-theme dolphin breeze plasma-integration`. To build the bar's native parts: `gcc pkgconf`.
+If the lock screen refuses to unlock, press Ctrl+Alt+F3, log in and run `pkill -USR1 hyprlock`.
 
-If the lock screen ever refuses to unlock: Ctrl+Alt+F3, log in, run `pkill -USR1 hyprlock`.
+## Licence
 
-## Credits and licence
-
-The bar's base style sheet started from [HyDE](https://github.com/HyDE-Project/HyDE) (GPL v3). This repo is under the
-GNU GPL v3, see `LICENSE`. The Lucide icons are under the ISC licence (`.local/share/bar-icons/LICENSE-lucide`).
-The Chess.com, Lichess, OpenAI and Claude marks belong to their owners and are not covered by it.
+GNU GPL v3, see `LICENSE`. The bar's style sheet started from [HyDE](https://github.com/HyDE-Project/HyDE), also GPL v3. The icons are
+from [Lucide](https://lucide.dev), under the ISC licence. The Chess.com, Lichess, OpenAI and Claude logos belong to their owners.

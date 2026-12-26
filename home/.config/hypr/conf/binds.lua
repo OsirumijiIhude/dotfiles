@@ -99,18 +99,19 @@ bind("XF86AudioMicMute",         run(s .. "volume mic-mute"), "Mute microphone",
 -- Volume keys (owner 9 Dec 2026): a tap changes the volume, holding one skips to the previous / next track.
 -- (Holding no longer ramps the volume; Super+F11 / Super+F12 below still do.)
 bind("XF86AudioLowerVolume",     run(s .. "taphold tap voldn " .. s .. "volume down"),  "Volume down (tap)",                 { release = true, locked = true })
-bind("XF86AudioLowerVolume",     run(s .. "taphold hold voldn playerctl previous"),     "Previous track (hold volume down)", { long_press = true, locked = true })
+bind("XF86AudioLowerVolume",     run(s .. "taphold hold voldn waybar-island do previous"),     "Previous track (hold volume down)", { long_press = true, locked = true })
 bind("XF86AudioRaiseVolume",     run(s .. "taphold tap volup " .. s .. "volume up"),    "Volume up (tap)",                   { release = true, locked = true })
-bind("XF86AudioRaiseVolume",     run(s .. "taphold hold volup playerctl next"),         "Next track (hold volume up)",       { long_press = true, locked = true })
+bind("XF86AudioRaiseVolume",     run(s .. "taphold hold volup waybar-island do next"),         "Next track (hold volume up)",       { long_press = true, locked = true })
 -- The same on Super+F10/F11/F12, so plain F11 and F12 stay free for apps (fullscreen, dev tools).
 bind(mod .. " + F10",            run(s .. "volume mute"),     "Mute",                locked)
 bind(mod .. " + F11",            run(s .. "volume down"),     "Volume down",         both)
 bind(mod .. " + F12",            run(s .. "volume up"),       "Volume up",           both)
 
-bind("XF86AudioPlay",            run("playerctl play-pause"), "Play / pause",        locked)
-bind("XF86AudioPause",           run("playerctl play-pause"), "Play / pause",        locked)
-bind("XF86AudioNext",            run("playerctl next"),       "Next track",          locked)
-bind("XF86AudioPrev",            run("playerctl previous"),   "Previous track",      locked)
+-- Through the bar, so they reach the player that is on it. playerctl would take the first one it finds, often an empty mpd.
+bind("XF86AudioPlay",            run("waybar-island do toggle"), "Play / pause",        locked)
+bind("XF86AudioPause",           run("waybar-island do toggle"), "Play / pause",        locked)
+bind("XF86AudioNext",            run("waybar-island do next"),     "Next track",          locked)
+bind("XF86AudioPrev",            run("waybar-island do previous"), "Previous track",      locked)
 
 bind("XF86MonBrightnessUp",      run(s .. "brightness up"),   "Brightness up",       both)
 bind("XF86MonBrightnessDown",    run(s .. "brightness down"), "Brightness down",     both)

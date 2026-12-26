@@ -364,7 +364,11 @@ static void log_read(void) {                              // the last hour, from
             gint64 ago = minute - g_ascii_strtoll(c[0] ? c[0] : "", NULL, 10);
             if (ago > 0 && ago <= SAMPLES)
                 for (guint k = 0; k < G_N_ELEMENTS(logged) && c[k + 1]; k++)
-                    if (*c[k + 1]) series_of(logged[k])->v[SAMPLES - ago] = CLAMP(g_ascii_strtod(c[k + 1], NULL), 0, 100);
+                    if (*c[k + 1]) {
+                        double v = CLAMP(g_ascii_strtod(c[k + 1], NULL), 0, 100);
+                        series_of(logged[k])->v[SAMPLES - ago] = v;
+                        if (ago == 1) series_of(logged[k])->v[SAMPLES] = v;           // until the first reading of this minute
+                    }
             g_strfreev(c);
         }
         g_strfreev(lines); g_free(text);
@@ -479,7 +483,7 @@ static gboolean graph_draw(GtkWidget *label, cairo_t *cr, gpointer data) {      
 // ---------- Panels: a word to bar-panels when the pointer comes, goes or clicks ----------
 
 typedef struct { GtkWidget *label, *box; char *panel; } Part;
-typedef struct { GtkWidget *mark; JsonObject *click; JsonArray *graphs; GList *all; guint start, tick; } Parts;
+typedef struct { GtkWidget *mark; JsonObject *click; JsonArray *graphs; GList *all; guint start, tick; int tries; } Parts;
 
 static void nobody_there(void) {                           // bar-panels is not running: start it, at most every 10 seconds
     static gint64 last;
@@ -559,8 +563,19 @@ static void walk(GtkWidget *w, gpointer data) {
     }
     if (GTK_IS_CONTAINER(w)) gtk_container_forall(GTK_CONTAINER(w), walk, ps);
 }
-static gboolean parts_start(gpointer data) {               // once the whole bar has been built
+static void count_graphs(GtkWidget *w, gpointer data) {
+    int *n = data;
+    for (guint k = 0; GTK_IS_LABEL(w) && k < G_N_ELEMENTS(logged); k++) *n += !strcmp(gtk_widget_get_name(w), logged[k]);
+    if (GTK_IS_CONTAINER(w)) gtk_container_forall(GTK_CONTAINER(w), count_graphs, n);
+}
+static gboolean parts_start(gpointer data) {               // once the whole bar has been built, and before it is seen
     Parts *ps = data;
+    int there = 0;
+    if (ps->graphs) count_graphs(gtk_widget_get_toplevel(ps->mark), &there);
+    if (ps->graphs && there < (int)json_array_get_length(ps->graphs) && ps->tries++ < 40) {
+        if (ps->tries == 1) { ps->start = g_timeout_add(50, parts_start, ps); return G_SOURCE_REMOVE; }
+        return G_SOURCE_CONTINUE;
+    }
     ps->start = 0;
     walk(gtk_widget_get_toplevel(ps->mark), ps);
     ps->tick = g_timeout_add_seconds(EVERY, sample, ps);
@@ -574,7 +589,7 @@ static Parts *parts_new(GtkContainer *root, const wbcffi_config_entry *config, s
     g_clear_pointer(&g, json_node_unref); g_clear_pointer(&c, json_node_unref);
     ps->mark = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 0);
     gtk_container_add(root, ps->mark);
-    ps->start = g_timeout_add(400, parts_start, ps);
+    ps->start = g_idle_add_full(G_PRIORITY_HIGH, parts_start, ps, NULL);
     return ps;
 }
 static void parts_free(Parts *ps) {

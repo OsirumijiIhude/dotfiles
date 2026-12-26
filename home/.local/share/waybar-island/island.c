@@ -2,11 +2,12 @@
 //
 // A round cover with the song's progress as a ring around it, and one line of text: the title, which glides into the line
 // of the lyrics being sung and comes back in the instrumental parts. Lines too long for the island pan across it in the time
-// they are sung. The controls appear only under the pointer. When nothing plays the island shrinks into its cover and leaves.
+// they are sung. The controls appear only under the pointer. When nothing plays the island gets short but stays, with the last song
+// and a play sign: a click goes on with it.
 //
 // Its length balances the bar: with the things to its right it is as long as everything on the left side. A song with a longer
-// title or longer lyrics gets a little more, once for the whole song, so nothing moves from line to line. Without a song it
-// leaves its room to the name of the window in the middle. It is drawn only when something changes:
+// title or longer lyrics gets a little more, once for the whole song, so nothing moves from line to line. When nothing
+// has played for a while it leaves its room to the name of the window in the middle. It is drawn only when something changes:
 // once every second or so for the ring, and on every frame only for the third of a second that something glides.
 //
 //   click the cover    play / pause              click the text    go to the player's window
@@ -35,6 +36,7 @@ const size_t wbcffi_version = 2;
 // ---------- Measures ----------
 
 #define WIDTH 372              // of the island until the bar has been measured (see balance)
+#define SHORT 200              // its length when nothing has played for a while
 #define LONGER 90              // it may get this much longer than balance asks, for a long title or long lyrics
 #define TITLE_BUSY 26          // letters of the window's name while a song is on the bar
 #define TITLE_FREE 84          // and while there is none
@@ -63,7 +65,7 @@ static struct {
     GOutputStream *say;
     GCancellable *stop;
     guint retry;
-    gboolean on, playing, liked, has_accent;
+    gboolean on, playing, idle, liked, has_accent;       // idle: not played for a while
     char *title, *artist, *album, *cover_path;
     double length, start, position, since;       // since: when this song came up
     GdkRGBA accent;
@@ -153,6 +155,7 @@ static void song_from(JsonObject *o) {
     song.on = json_object_get_boolean_member_with_default(o, "on", FALSE);
     if (!song.on) return;                         // keep the rest: it is still drawn while the island leaves
     song.playing = json_object_get_boolean_member_with_default(o, "playing", FALSE);
+    song.idle = json_object_get_boolean_member_with_default(o, "idle", FALSE);
     gboolean other = set_string(&song.title, text_of(o, "title"));
     other |= set_string(&song.artist, text_of(o, "artist"));
     if (other || !was_on) song.since = clock_now();
@@ -207,11 +210,11 @@ static void feed_line(GObject *source, GAsyncResult *result, gpointer unused) {
     GError *error = NULL;
     char *line = g_data_input_stream_read_line_finish_utf8(in, result, NULL, &error);
     if (g_error_matches(error, G_IO_ERROR, G_IO_ERROR_CANCELLED)) { g_error_free(error); g_object_unref(in); return; }   // the bar is closing
-    if (!line) {                                  // the feed ended: the island leaves, and it is started again shortly
+    if (!line) {                                  // the feed ended: it is started again shortly
         g_clear_error(&error);
         g_object_unref(in);
         feed_end();
-        song.on = FALSE;
+        song.playing = FALSE;
         song.retry = g_timeout_add_seconds(3, feed_again, NULL);
         refresh_all();
         return;
@@ -565,16 +568,17 @@ static void ask_room(View *v) {                            // sizes change in on
 static void balance(View *v) {
     GtkWidget *top = gtk_widget_get_toplevel(v->area);
     if (!gtk_widget_is_toplevel(top) || !gtk_widget_get_mapped(v->area)) return;
+    if (v->inside && v->shown > 0) return;                 // never move a button away from under the pointer
     v->left = v->right = v->middle = v->name = NULL;       // Waybar may have replaced them
     look_around(top, v);
     if (v->name) {
-        int letters = song.on ? TITLE_BUSY : TITLE_FREE;
+        int letters = song.on && !song.idle ? TITLE_BUSY : TITLE_FREE;
         if (gtk_label_get_max_width_chars(GTK_LABEL(v->name)) != letters) gtk_label_set_max_width_chars(GTK_LABEL(v->name), letters);
     }
     if (!song.on || !v->left || !v->right) return;
     int others = natural(v->right) - v->asked, even = natural(v->left) - others;
     int most = MIN(even + LONGER, gtk_widget_get_allocated_width(top) / 2 - natural(v->middle) / 2 - others - 24);
-    int need = text_need(v), want = CLAMP(need > even + 40 ? need : even, 160, MAX(most, 160));      // for a word more, balance matters more
+    int need = text_need(v), want = song.idle ? MIN(need, SHORT) : CLAMP(need > even + 40 ? need : even, 160, MAX(most, 160));      // for a word more, balance matters more
     if (abs(want - v->target) >= 8) v->target = want;      // a digit more on the left is no reason to move
     if (v->shown <= 0) v->width = v->target;
     if (v->target > v->asked) ask_room(v);
@@ -637,8 +641,9 @@ static void view_refresh(View *v) {
 // ---------- The pointer ----------
 
 static int place(View *v, double x) {
+    x -= gtk_widget_get_allocated_width(v->area) - v->width;                      // while it glides it is shorter than its room
     if (x < TEXT_LEFT - 4) return ON_COVER;
-    double right = gtk_widget_get_allocated_width(v->area);
+    double right = v->width;
     for (int b = ON_PREVIOUS; b <= ON_NEXT; b++) if (fabs(x - control_x(b, right)) <= 12.5) return b;
     return ON_TEXT;
 }
@@ -705,7 +710,14 @@ void *wbcffi_init(const wbcffi_init_info *info, const wbcffi_config_entry *confi
     g_signal_connect(v->area, "style-updated", G_CALLBACK(restyled), v);
     gtk_container_add(info->get_root_widget(info->obj), v->area);
     song.views = g_list_prepend(song.views, v);
-    if (song.users++ == 0) feed_begin();
+    if (song.users++ == 0) {                      // what was on when the bar was last here, until the feed speaks: so a restart shows no gap
+        char *path = g_build_filename(g_get_user_runtime_dir(), "waybar-island.json", NULL);
+        JsonParser *parser = json_parser_new();
+        JsonNode *root = json_parser_load_from_file(parser, path, NULL) ? json_parser_get_root(parser) : NULL;
+        if (root && JSON_NODE_HOLDS_OBJECT(root)) song_from(json_node_get_object(root));
+        g_object_unref(parser); g_free(path);
+        feed_begin();
+    }
     view_refresh(v);
     return v;
 }
