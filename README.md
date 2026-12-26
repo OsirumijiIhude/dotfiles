@@ -24,12 +24,13 @@ satty hyprpicker wf-recorder tesseract tesseract-data-eng tesseract-data-deu bri
 power-profiles-daemon imagemagick jq dnsmasq nftables curl gtk3 gtk-layer-shell python-gobject json-glib ffmpeg qrencode python-pillow
 ocean-sound-theme dolphin breeze plasma-integration`. To build the bar's native parts: `gcc pkgconf`.
 
-The network modes and the hotspot run as system services. Install them once if you want them:
+The firewall, the network modes and the hotspot run as system services. Install them once if you want them:
 
+    sudo bash ~/.local/share/firewall/install.sh
     sudo bash ~/.local/share/game-mode/install.sh
     sudo bash ~/.local/share/hotspot/install.sh
 
-Add `remove` to either command to uninstall it.
+Add `remove` to any of them to uninstall it.
 
 ## The bar
 
@@ -59,6 +60,12 @@ The Claude and OpenAI percentages come from a script called `ai-usage`, which is
   `~/.local/share/game-mode/src/etc/agents.conf` stay connected.
 - **Hotspot** shares the connection while the laptop stays on Wi-Fi, if the card supports it. You can rename, kick or block the devices
   on it. A phone can get around a block by changing its address, so change the password to keep someone out.
+
+## Firewall
+
+Other devices on the network can reach only KDE Connect, LocalSend and Spotify on this computer. What the computer asks for itself is
+not limited. `sudo bash ~/.local/share/firewall/install.sh open 8080` lets them reach a port until the next restart; add `always` to
+keep it open. Ports that Docker publishes are not covered.
 
 ## Keys
 

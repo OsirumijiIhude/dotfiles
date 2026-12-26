@@ -61,6 +61,9 @@
 .config/dunst/dunstrc
 
 # Hotspot (the system half needs its own install, see README)
+.local/share/firewall/install.sh
+.local/share/firewall/src/firewall.nft
+.local/share/firewall/src/laptop-firewall.service
 .local/share/hotspot/install.sh
 .local/share/hotspot/src/hotspot
 .local/share/hotspot/src/hotspot.service

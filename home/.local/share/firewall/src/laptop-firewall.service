@@ -1,0 +1,25 @@
+# Closes this laptop to other devices on the network, except for what firewall.nft lists. Loaded before the network comes up.
+[Unit]
+Description=Laptop firewall
+DefaultDependencies=no
+RequiresMountsFor=/usr/local/lib/firewall
+Wants=network-pre.target
+Before=network-pre.target shutdown.target
+Conflicts=shutdown.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/bin/nft -f /usr/local/lib/firewall/firewall.nft
+# Ports that you opened for good. A mistake in there must not leave the laptop without a firewall.
+ExecStart=-/usr/bin/nft -f /usr/local/lib/firewall/opened.nft
+ExecReload=/usr/bin/nft -f /usr/local/lib/firewall/firewall.nft
+ExecReload=-/usr/bin/nft -f /usr/local/lib/firewall/opened.nft
+# Only this table: "nftables.service" would throw away everybody's.
+ExecStop=/usr/bin/nft delete table inet laptop_firewall
+ProtectSystem=full
+ProtectHome=yes
+NoNewPrivileges=yes
+
+[Install]
+WantedBy=sysinit.target
