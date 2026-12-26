@@ -1,0 +1,13 @@
+[Desktop Entry]
+# Opens at once. Without this the launcher looks for an update first, once a day, and stops with an error box when there is no internet.
+# To update Spotify (about 150 MB): spotify-launcher --check-update
+Type=Application
+Name=Spotify
+GenericName=Music Player
+Icon=spotify-launcher
+TryExec=spotify-launcher
+Exec=spotify-launcher --skip-update %U
+Terminal=false
+MimeType=x-scheme-handler/spotify;
+Categories=Audio;Music;Player;AudioVideo;
+StartupWMClass=Spotify

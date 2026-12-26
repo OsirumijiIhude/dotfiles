@@ -69,6 +69,8 @@ WIDGET = HOME / ".local/lib/waybar/island.so"
 
 STATE = HOME / ".local/state/waybar-island"
 LAST = STATE / "last.json"                                        # the last song of Spotify or ~/Music
+PAGE_WAITS = 10            # seconds: a Spotify that needs longer to get ready shows an error page, see page_again
+STARTING_FOR = 180         # seconds that it may take to start
 APPS = ("spotify", "mpd")  # players for music only: they stay on the bar while nothing plays, a browser does not
 
 PAUSED_FOR = 180           # seconds until a paused song makes room: the island gets short, a browser's leaves
@@ -557,6 +559,7 @@ class Feed:
         self.guard = False       # only the bar's own feed skips blocked songs
         self.skips, self.skipped = [], None
         self.pressed, self.starting = 0, 0
+        self.new, self.rest_until = set(), 0      # players that came while this was running, until they name a song; no "play" before then
         try:
             self.before = json.loads(LAST.read_text())
         except (OSError, ValueError):
@@ -578,6 +581,7 @@ class Feed:
                                            GLib.Variant("(s)", (name,)), None, none_call, 3000, None).unpack()[0]
                 self.came_or_went(name, "", owner)
         GLib.timeout_add_seconds(5, self.check_clock)
+        self.running = True
 
     def named(self, owner):
         return next((n for n, p in self.players.items() if p["owner"] == owner), None)
@@ -587,6 +591,8 @@ class Feed:
             return
         if new:
             self.players[name] = {"status": "Stopped", "meta": {}, "active": 0, "owner": new, "came": time.monotonic()}
+            if hasattr(self, "running"):
+                self.new.add(name)
             self.ask(name)
         else:
             self.players.pop(name, None)
@@ -612,6 +618,10 @@ class Feed:
             if status != p["status"]:
                 p["status"], p["active"] = status, time.monotonic()
             p["meta"] = props.get("Metadata", {})
+            if name in self.new and p["meta"].get("xesam:title"):
+                self.new.discard(name)
+                if self.guard and self.kind(name) == "spotify" and time.monotonic() - p["came"] > PAGE_WAITS:
+                    self.page_again()
             if name == self.pick():
                 self.clock(name, props.get("Position", 0) / 1e6)
             self.update()
@@ -670,7 +680,7 @@ class Feed:
         name = self.shown = self.pick()
         if not name:
             self.song, self.extra, self.start = None, {}, None
-            waiting = {"artist": "Starting Spotify…"} if self.starting else {}
+            waiting = {"artist": "Starting Spotify, about a minute…"} if self.starting else {}
             return self.tell({"title": "Play music", "artist": "", "start": 0, "position": 0, "length": 0, **self.before, "on": True, "playing": False, "idle": True, **waiting})
         player, song = self.players[name], self.key(name)
         meta, playing = player["meta"], player["status"] == "Playing"
@@ -859,6 +869,13 @@ class Feed:
             return False
         GLib.timeout_add(1500, sure)
 
+    def page_again(self):
+        """With many downloads Spotify needs about a minute to get ready, but its page gives up after some 15 seconds ("Something went
+        wrong") and stays like that. So the page is loaded again once Spotify is ready, wherever its window is and without a focus change."""
+        self.rest_until = time.monotonic() + 6
+        subprocess.Popen(["hyprctl", "dispatch", 'hl.dsp.send_shortcut({ mods = "CTRL SHIFT", key = "R", window = "class:^([Ss]potify)$" })'],
+                         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
     def begin(self):
         """Nothing is loaded: go on with the music app that was used last, and start it if need be."""
         there = f"{NAME}.spotify" in self.players
@@ -870,10 +887,10 @@ class Feed:
                 subprocess.Popen(["hyprctl", "dispatch", 'hl.dsp.exec_cmd("spotify-launcher --skip-update", { workspace = "10 silent" })'], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             def play():
                 spotify = self.players.get(f"{NAME}.spotify")
-                if spotify and spotify["status"] == "Playing" or not self.starting or time.monotonic() - self.starting > 60:
+                if spotify and spotify["status"] == "Playing" or not self.starting or time.monotonic() - self.starting > STARTING_FOR:
                     self.starting = 0; self.update()
                     return False
-                if spotify:
+                if spotify and time.monotonic() > self.rest_until:
                     self.call(f"{NAME}.spotify", PLAYER, "Play", None)
                 return True
             if play():

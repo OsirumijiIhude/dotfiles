@@ -42,6 +42,7 @@
 .local/bin/waybar-start
 .local/bin/waybar-watch
 .local/bin/waybar-island
+.local/share/applications/spotify-launcher.desktop
 .local/bin/bar-panels
 .local/bin/session-helpers
 .local/bin/spotify-like
